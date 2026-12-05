@@ -77,10 +77,22 @@ def scrub(text, env=None):
         text = rx.sub("<secret:%s>" % name, text)
     text = URL_CREDS.sub(lambda m: m.group(1) + "<secret:url-password>" + m.group(3), text)
     text = BEARER.sub(lambda m: m.group(1) + "<secret:bearer>", text)
-    text = ASSIGN.sub(
-        lambda m: m.group(0) if m.group(4).startswith("<secret:")
-        else m.group(1) + m.group(2) + "<secret:%s>" % m.group(1), text)
-    return TOKEN.sub(lambda m: "<secret:high-entropy>" if looks_random(m.group(0)) else m.group(0), text)
+    text = ASSIGN.sub(assignment, text)
+    text = TOKEN.sub(lambda m: "<secret:high-entropy>" if looks_random(m.group(0)) else m.group(0), text)
+    home = os.path.expanduser("~")
+    return text.replace(home + "/", "~/") if len(home) > 1 else text
+
+
+def assignment(m):
+    """NAME=value is redacted; prose like "token: refresh" only when the value looks like a secret."""
+    name, sep, quote, value = m.groups()
+    if value.startswith("<secret:") or value.lower() in TRIVIAL:
+        return m.group(0)
+    env_like = "=" in sep or "_" in name or name.isupper() or quote
+    secretish = len(value) >= 8 and any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
+    if not (env_like or secretish or looks_random(value)):
+        return m.group(0)
+    return name + sep + "<secret:%s>" % name
 
 
 def scrub_obj(obj, env=None):
