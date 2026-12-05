@@ -42,8 +42,10 @@ def prompt_submit(project, sid, event):
     env = env_values(project)
     state["last_prompt"] = scrub(prompt, env)[:500]
     parts = []
-    if sense.score(prompt):
+    level = sense.score(prompt)
+    if level == "strong":
         state["pending"] = {"quote": scrub(prompt, env)[:300], "at": ledger.now()}
+    if level:
         parts.append("Immune: this message may state a decision, rule or correction. If it does, file it with "
                      "`immune add` before you finish (who, why, their words, scope, expiry). If it is a one-off "
                      "request, ignore this.")
@@ -151,7 +153,7 @@ def stop(project, sid, event):
         return {"decision": "block", "reason":
                 f"Immune: the user said \"{quote}\". If that states a decision, rule or correction, file it now "
                 "with `immune add` (who, why, their words, scope, expiry). If it was only a one-off request, "
-                "just finish."}
+                "file nothing and repeat your previous answer as it was."}
     dream.dream(project, sid)
     return None
 

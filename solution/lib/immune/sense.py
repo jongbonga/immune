@@ -10,10 +10,12 @@ tool_response.stdout/stderr and no exit code.
 import re
 import shlex
 
-MARKERS = re.compile(
-    r"\b(from now on|going forward|from today|always|never|don'?t|do not|we (?:decided|agreed|use|prefer)|"
-    r"(?:i|we)'ve decided|let'?s (?:use|keep|go with|stick)|instead of|no longer|stop using|until|remember|"
-    r"convention|prefer|policy|make sure|must|leave .{1,60} alone|is deprecated|rule)\b", re.I)
+STRONG = re.compile(
+    r"\b(from now on|going forward|from today|always|never|we (?:decided|agreed|use|prefer|switched|moved)|"
+    r"(?:i|we)'ve (?:decided|agreed|switched|moved)|let'?s (?:use|keep|go with|stick)|instead of|no longer|"
+    r"stop using|remember|convention|policy|prefer|leave .{1,60} alone|is deprecated|said (?:that|we))\b", re.I)
+WEAK = re.compile(r"\b(don'?t|do not|until|make sure|must|rule)\b", re.I)
+OURS = re.compile(r"\b(we|our|us|in this (?:project|repo|codebase)|the team)\b", re.I)
 SMALL_TALK = re.compile(r"^\s*(hi|hello|hey|thanks|thank you|ok|okay|cool|great|nice|good (?:morning|night))\b", re.I)
 
 VERBS = {"use", "run", "call", "touch", "edit", "modify", "change", "commit", "push", "install", "the", "a", "an"}
@@ -34,10 +36,13 @@ ENV_FAILURE = re.compile(
 
 
 def score(prompt):
-    """True when a prompt probably holds a decision, rule or correction worth filing."""
+    """"strong" when a prompt probably holds a decision, rule or correction; "weak" when it might; else None.
+    Only strong makes the Stop hook ask; weak only adds a hint, since one-off asks say "don't" too."""
     if not prompt or SMALL_TALK.match(prompt) and len(prompt) < 40:
-        return False
-    return bool(MARKERS.search(prompt))
+        return None
+    if STRONG.search(prompt) or (WEAK.search(prompt) and OURS.search(prompt)):
+        return "strong"
+    return "weak" if WEAK.search(prompt) else None
 
 
 def _term(t):

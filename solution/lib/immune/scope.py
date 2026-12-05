@@ -2,7 +2,8 @@
 
 Path scopes are also served by Claude Code itself through .claude/rules/immune-*.md (`paths:`
 frontmatter; the spike showed they load on Read). Task and tool scopes are in no file, so they reach
-Claude only here: as additionalContext from UserPromptSubmit (task words in the prompt) and
+Claude only here: as additionalContext from UserPromptSubmit (task words in the prompt, or a prompt
+about the same thing as a scoped ruling) and
 PreToolUse (tool name, command, file paths). Each ruling is injected at most once per session, and
 one injection stays under BUDGET characters (Claude Code caps hook context at 10,000).
 """
@@ -70,6 +71,17 @@ def tool_hit(tools, tool_name, command):
     return False
 
 
+def content_words(text):
+    return {w.rstrip("s") for w in re.findall(r"[a-z][a-z0-9-]{3,}", (text or "").lower())} - {
+        "this", "that", "with", "from", "have", "should", "must", "when", "where", "what", "which", "here",
+        "there", "about", "into", "only", "always", "never", "file", "code", "project", "please", "make"}
+
+
+def topical(r, prompt):
+    """The prompt talks about what the ruling is about (two or more shared content words)."""
+    return len(content_words(r["text"]) & content_words(prompt)) >= 2
+
+
 def relevant(rulings, project, tool_name=None, tool_input=None, prompt=None):
     """Rulings whose scope matches this moment. Unscoped rulings are already in CLAUDE.md, so never here."""
     tool_input = tool_input or {}
@@ -80,7 +92,8 @@ def relevant(rulings, project, tool_name=None, tool_input=None, prompt=None):
         s = r["scope"]
         if (s["paths"] and any(path_matches(p, s["paths"]) for p in paths)) or \
            (s["tasks"] and task_hit(s["tasks"], prompt)) or \
-           (s["tools"] and tool_name and tool_hit(s["tools"], tool_name, command)):
+           (s["tools"] and tool_name and tool_hit(s["tools"], tool_name, command)) or \
+           (not tool_name and any(s.values()) and topical(r, prompt)):
             out.append(r)
     return out
 

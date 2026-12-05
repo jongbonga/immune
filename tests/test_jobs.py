@@ -97,9 +97,10 @@ class Remember(Job):
         self.assertIn("Maria (finance) via the user said so", self.read(".immune/CASEBOOK.md"))
 
     def test_T13_small_talk_creates_nothing(self):
-        for prompt in ("thanks, that looks great", "can you fix the typo in README?", "hi"):
-            self.assertIsNone(self.hook("UserPromptSubmit", prompt=prompt))
-            self.assertIsNone(self.hook("Stop", stop_hook_active=False))
+        for prompt in ("thanks, that looks great", "can you fix the typo in README?", "hi",
+                       "run the tests, make sure they pass, don't touch anything else"):
+            self.hook("UserPromptSubmit", prompt=prompt)
+            self.assertIsNone(self.hook("Stop", stop_hook_active=False), prompt)
         self.assertEqual(ledger.load(self.p), {})
         self.assertFalse(os.path.exists(os.path.join(self.p, "CLAUDE.md")))
 
