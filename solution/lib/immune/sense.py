@@ -26,9 +26,11 @@ HANDS_OFF = re.compile(r"\b(leave .{0,80}alone|don'?t (?:touch|edit|modify|chang
 PROBES = {"ls", "cat", "echo", "pwd", "which", "head", "tail", "grep", "rg", "find", "type", "command", "cd", "wc",
           "immune", "true", "false", "test", "stat", "file", "tree", "less", "more", "env", "printenv", "sed", "awk"}
 ENV_FAILURE = re.compile(
-    r"command not found|not found|no such file|missing script|unknown (?:command|option|script|target)|"
-    r"no rule to make target|is not recognized|modulenotfounderror|cannot find module|enoent|usage:|"
-    r"unrecognized|not installed|requires|unsupported|did you mean|permission denied|no module named", re.I)
+    r"command not found|(?:script|module|target|executable|program) not found|: not found$|no such file|"
+    r"missing script|unknown (?:command|option|script|target|flag)|no rule to make target|is not recognized|"
+    r"modulenotfounderror|cannot find module|enoent|^usage:|unrecognized (?:option|argument|command)|"
+    r"not installed|requires (?:node|python|ruby|java|go|version|a newer)|unsupported engine|did you mean|"
+    r"permission denied|no module named", re.I | re.M)
 
 
 def score(prompt):
@@ -83,7 +85,8 @@ def anchors(text):
 def phrase_pattern(phrase):
     """Regex for a command phrase at a command position, so `grep npm x` or `pnpm` don't match `npm`."""
     words = [re.escape(w) for w in phrase.split()]
-    return r"(?:^|[;&|(]\s*|\b(?:sudo|exec|xargs|then|do)\s+)" + r"\s+".join(words) + r"(?=$|[\s;&|)])"
+    return (r"(?:^|[;&|(]\s*|\b(?:sudo|exec|xargs|then|do|env)\s+)(?:[A-Za-z_]\w*=\S*\s+)*"
+            + r"\s+".join(words) + r"(?=$|[\s;&|)])")
 
 
 def derive_guard(text, scope):
@@ -158,16 +161,20 @@ def short(cmd, n=2):
 
 def unsafe_shell(cmd):
     """True if the command does more than run one program: chaining, pipes or substitution outside single quotes."""
-    q = None
-    for i, c in enumerate(cmd):
+    q, i = None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        i += 1
         if q == "'":
             q = None if c == "'" else q
             continue
-        if c == "'" and q is None:
+        if c == "\\":
+            i += 1  # escaped character, outside single quotes
+        elif c == "'" and q is None:
             q = "'"
         elif c == '"':
             q = None if q == '"' else '"'
-        elif c == "`" or (c == "$" and cmd[i + 1:i + 2] == "("):
+        elif c == "`" or (c == "$" and cmd[i:i + 1] == "("):
             return True
         elif q is None and c in ";&|<>\n":
             return True

@@ -61,22 +61,23 @@ def claude_md(project, rulings, env):
     if len(lines) > MAX_LINES:
         extra = len(lines) - (MAX_LINES - 1)
         lines = lines[:MAX_LINES - 1] + [f"- …and {extra} more in .immune/CASEBOOK.md"]
-    block = "\n".join([START, "## Project rulings (kept by Immune)", *lines, END])
+    block = scrub("\n".join([START, "## Project rulings (kept by Immune)", *lines, END]), env)
     if has_block:
         new = old[:old.index(START)] + block + old[old.index(END) + len(END):]
     else:
         new = (old.rstrip("\n") + "\n\n" if old.strip() else "") + block + "\n"
-    return write_if_changed(target, scrub(new, env))
+    return write_if_changed(target, new)  # only the block is ours to scrub
 
 
 def rule_files(project, rulings, env):
     folder = os.path.join(project, ".claude", "rules")
     groups = {}
     for r in rulings:
-        groups.setdefault(tuple(sorted(r["scope"]["paths"])), []).append(r)
+        groups.setdefault(slug(sorted(r["scope"]["paths"])), []).append(r)
     wanted, changed = set(), False
-    for paths, group in sorted(groups.items()):
-        name = f"immune-{slug(paths)}.md"
+    for key, group in sorted(groups.items()):
+        paths = sorted({p for r in group for p in r["scope"]["paths"]})
+        name = f"immune-{key}.md"
         wanted.add(name)
         text = "\n".join(["---", f"paths: {json.dumps(list(paths))}", "---",
                           "# Project rulings for these files (kept by Immune)", "",

@@ -63,8 +63,13 @@ def env_values(project):
                 continue
             key, val = line.split("=", 1)
             val = val.strip().strip("\"'")
-            if len(val) >= 6 and not val.isdigit() and val.lower() not in TRIVIAL:
-                found[val] = key.strip()
+            key = key.strip()
+            if len(val) < 6 or val.isdigit() or val.lower() in TRIVIAL:
+                continue
+            secret_name = re.search(r"(?i)secret|token|pass|key|auth|credential|private|dsn|cookie|session|salt", key)
+            key_shaped = len(val) >= 16 or (len(val) >= 8 and any(c.isdigit() for c in val)) or looks_random(val)
+            if secret_name or key_shaped or "://" in val:
+                found[val] = key
     return found
 
 
@@ -72,7 +77,7 @@ def scrub(text, env=None):
     if not isinstance(text, str) or not text:
         return text
     for val in sorted(env or {}, key=len, reverse=True):
-        text = text.replace(val, "<secret:%s>" % env[val])
+        text = re.sub(r"(?<![A-Za-z0-9])" + re.escape(val) + r"(?![A-Za-z0-9])", "<secret:%s>" % env[val], text)
     for name, rx in PATTERNS:
         text = rx.sub("<secret:%s>" % name, text)
     text = URL_CREDS.sub(lambda m: m.group(1) + "<secret:url-password>" + m.group(3), text)

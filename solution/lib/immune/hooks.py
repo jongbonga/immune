@@ -13,7 +13,7 @@ from .scrub import env_values, scrub
 
 STANDING = """Immune keeps this project's memory between sessions. Whenever the user states a decision, convention, preference, correction or temporary rule (even in passing), or you learn how this project really works, file it straight away with one Bash call (single quotes; no other command in the same call):
 immune add --text '<the rule, as an instruction>' --why '<the reason they gave, or: not stated>' --who '<who decided: the user, or the person they name, e.g. Maria (finance) via the user>' --quote '<their exact words>' [--paths 'src/billing/**'] [--tasks deploy] [--tools 'git push'] [--expires branch-merged:<branch>|date-passed:YYYY-MM-DD|tag-exists:<tag>|file-deleted:<path>] [--overrules '<id, or words of the line it replaces>']
-Scope it to the folders, tasks or tools it is meant for; leave scope out only for project-wide rules. If it changes an existing instruction (in CLAUDE.md, a rules file or `immune list`), pass --overrules so the old line is replaced, not contradicted. Do not file greetings, small talk or one-off requests. After filing, say in one short line what you kept."""
+Scope it to the folders, tasks or tools it is meant for; leave scope out only for project-wide rules. If it changes an existing instruction (in CLAUDE.md, a rules file or `immune list`), pass --overrules so the old line is replaced, not contradicted. Do not file greetings, small talk or one-off requests. Do not edit CLAUDE.md or .claude/rules yourself to record these: Immune updates them. After filing, say in one short line what you kept."""
 
 MANIFESTS = ("package.json", "Makefile", "makefile", "GNUmakefile", "CLAUDE.md")
 TREE_COMMANDS = ("git", "mv", "rm", "npm", "pnpm", "yarn", "make")
@@ -88,9 +88,12 @@ def lesson(project, sid, failed, worked):
     good = worked.strip()[:80]
     text = f"Use `{good}`, not `{bad}`."
     scope_ = {"paths": [], "tasks": [], "tools": []}
+    guard_ = sense.derive_guard(text, scope_)
+    if guard_ and guard.matches(guard_, project, "Bash", {"command": good}):
+        guard_ = None  # the fix itself must never be blocked
     r = ledger.new(text, f"`{bad}` fails in this project (exit {failed.get('exit')}: {failed.get('sig')})",
                    "Immune (seen in a session)", {"session": sid, "quote": f"{failed['cmd']} -> {failed.get('sig')}"},
-                   scope_, kind="antibody", anchors=expiry.live_anchors(project, text), guard=sense.derive_guard(text, scope_))
+                   scope_, kind="antibody", anchors=expiry.live_anchors(project, text), guard=guard_)
     ledger.append(project, r)
     ledger.add_event(project, {"kind": "fixed", "session": sid, "n": failed["n"], "by": good, "ruling": r["id"]})
 

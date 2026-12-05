@@ -13,6 +13,7 @@ import os
 import re
 
 from . import expiry, ledger, render, sense
+from .scrub import env_values, scrub
 
 BULLET = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+)(.+)$")
 INSTRUCTION = re.compile(r"\b(always|never|use|don'?t|do not|must|should|prefer|avoid|run|keep|leave|only)\b", re.I)
@@ -55,6 +56,7 @@ def instruction_lines(text):
 
 
 def adopt(project, session_id):
+    env = env_values(project)
     known = {(r.get("file"), r.get("line_text")): r for r in ledger.load(project).values() if r.get("origin") == "adopted"}
     new, gone = [], []
     for rel, paths in sources(project):
@@ -69,7 +71,7 @@ def adopt(project, session_id):
         if extra:  # exact duplicate instructions: keep the first
             render.write_if_changed(target, "".join(l for i, l in enumerate(text.splitlines(keepends=True))
                                                     if i not in extra))
-        lines = [raw for i, raw in found if i not in extra]
+        lines = [scrub(raw, env) for i, raw in found if i not in extra]  # the ledger holds them scrubbed
         for raw in lines:
             if (rel, raw) in known:
                 continue
@@ -93,6 +95,7 @@ def adopt(project, session_id):
 def apply(project):
     """Replace overruled adopted lines in place with their successor; drop merged duplicates."""
     rulings = ledger.load(project)
+    env = env_values(project)
     snaps = []
     for r in list(rulings.values()):
         if r.get("origin") != "adopted" or r.get("replaced") or r["status"] not in ("overruled", "retired"):
@@ -102,7 +105,7 @@ def apply(project):
         target = os.path.join(project, r["file"])
         text = ledger.read(target)
         lines = text.splitlines(keepends=True)
-        idx = next((i for i, l in enumerate(lines) if l.rstrip("\n") == r["line_text"]), None)
+        idx = next((i for i, l in enumerate(lines) if scrub(l.rstrip("\n"), env) == r["line_text"]), None)
         rep = rulings.get(r.get("overruled_by") or "")
         if idx is not None:
             if rep and rep["status"] == "active" and not rep.get("origin") and not r.get("merged"):

