@@ -1,11 +1,174 @@
-"""TODO sense: turn hook events into candidate rulings.
+"""Reading text and commands: the keyword safety net, anchors, choices, guards, failures.
 
-- Failures arrive only as PostToolUseFailure (spike, Claude Code 2.1.x). There are no separate
-  stdout/stderr/exit-code fields: `error` is one string, "Exit code N\n<stdout and stderr merged>".
-  Parse N from the first line; the rest is the output. Pair a failure with the next successful
-  PostToolUse for a similar command to learn "X fails here, Y works" (a lesson).
-- PostToolUse for Bash carries tool_response.stdout / .stderr, no exit code (success implied).
-- UserPromptSubmit carries `prompt`: the primary recorder is the session's own Claude, told by a
-  standing instruction to call `immune add`; keyword spotting here is only a safety net.
-- Stop carries `last_assistant_message`.
+The primary recorder is the session's own Claude, told at SessionStart to file decisions with
+`immune add`. score() is only the safety net that makes the Stop hook ask once if nothing was filed.
+
+Spike facts (Claude Code 2.1.x): a failed Bash call fires only PostToolUseFailure, whose `error` is
+one string "Exit code N\\n<stdout and stderr merged>"; a successful one fires PostToolUse with
+tool_response.stdout/stderr and no exit code.
 """
+import re
+import shlex
+
+MARKERS = re.compile(
+    r"\b(from now on|going forward|from today|always|never|don'?t|do not|we (?:decided|agreed|use|prefer)|"
+    r"(?:i|we)'ve decided|let'?s (?:use|keep|go with|stick)|instead of|no longer|stop using|until|remember|"
+    r"convention|prefer|policy|make sure|must|leave .{1,60} alone|is deprecated|rule)\b", re.I)
+SMALL_TALK = re.compile(r"^\s*(hi|hello|hey|thanks|thank you|ok|okay|cool|great|nice|good (?:morning|night))\b", re.I)
+
+VERBS = {"use", "run", "call", "touch", "edit", "modify", "change", "commit", "push", "install", "the", "a", "an"}
+STOP = {"the", "a", "an", "to", "for", "of", "and", "or", "in", "on", "with", "it", "this", "that", "is", "be",
+        "we", "you", "our", "here", "there", "all", "any", "please", "when", "always", "now", "only"}
+NEG = re.compile(r"\b(?:not|never|instead of|no longer|don'?t|do not|stop using|avoid|rather than)\s+((?:(?:use|run|call|using|touch|edit|modify|change|the|a|an)\s+){0,2})(`[^`]+`|[\w@./:+-]+)", re.I)
+POS = re.compile(r"\b(?:use|run|prefer|with|via|switch to|go with)\s+(`[^`]+`|[\w@./:+-]+)", re.I)
+HANDS_OFF = re.compile(r"\b(leave .{0,80}alone|don'?t (?:touch|edit|modify|change)|do not (?:touch|edit|modify|change)|"
+                       r"never (?:touch|edit|modify|change)|read[- ]only|is frozen|hands off)\b", re.I)
+PROBES = {"ls", "cat", "echo", "pwd", "which", "head", "tail", "grep", "rg", "find", "type", "command", "cd", "wc",
+          "immune", "true", "false", "test", "stat", "file", "tree", "less", "more", "env", "printenv", "sed", "awk"}
+ENV_FAILURE = re.compile(
+    r"command not found|not found|no such file|missing script|unknown (?:command|option|script|target)|"
+    r"no rule to make target|is not recognized|modulenotfounderror|cannot find module|enoent|usage:|"
+    r"unrecognized|not installed|requires|unsupported|did you mean|permission denied|no module named", re.I)
+
+
+def score(prompt):
+    """True when a prompt probably holds a decision, rule or correction worth filing."""
+    if not prompt or SMALL_TALK.match(prompt) and len(prompt) < 40:
+        return False
+    return bool(MARKERS.search(prompt))
+
+
+def _term(t):
+    return t.strip("`").strip().lower().rstrip(".,;:!?")
+
+
+def negated(text):
+    return {_term(m.group(2)) for m in NEG.finditer(text) if _term(m.group(2)) not in VERBS | STOP}
+
+
+def positive(text):
+    neg = negated(text)
+    return {t for t in (_term(m.group(1)) for m in POS.finditer(text)) if t not in neg and t not in VERBS | STOP}
+
+
+def choice(text):
+    """("pnpm", "npm") for "Use pnpm, not npm"; None if the text is not a choice between two things."""
+    pos, neg = positive(text), negated(text)
+    if pos and neg:
+        return sorted(pos, key=lambda t: (" " not in t and "`" + t + "`" not in text.lower(), t))[0], sorted(neg)[0]
+    return None
+
+
+def anchors(text):
+    """Things in the text that must exist for it to stay true: paths, package scripts, make targets."""
+    out, neg = [], negated(text)
+    for span in re.findall(r"`([^`]+)`", text):
+        span = span.strip()
+        if span.lower() in neg:
+            continue
+        m = re.match(r"^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)$", span)
+        if m and m.group(1) not in {"install", "i", "ci", "add", "remove", "exec", "dlx", "x"}:
+            out.append({"type": "script", "value": m.group(1)})
+            continue
+        m = re.match(r"^make\s+([\w.-]+)$", span)
+        if m:
+            out.append({"type": "make", "value": m.group(1)})
+            continue
+        if " " not in span and not any(c in span for c in "*?[]{}$<>") and (
+                "/" in span or re.search(r"\.[a-z0-9]{1,5}$", span)) and not span.startswith(("http", "-")):
+            out.append({"type": "path", "value": span.rstrip("/")})
+    return out
+
+
+def phrase_pattern(phrase):
+    """Regex for a command phrase at a command position, so `grep npm x` or `pnpm` don't match `npm`."""
+    words = [re.escape(w) for w in phrase.split()]
+    return r"(?:^|[;&|(]\s*|\b(?:sudo|exec|xargs|then|do)\s+)" + r"\s+".join(words) + r"(?=$|[\s;&|)])"
+
+
+def derive_guard(text, scope):
+    """A narrow guard for rules that forbid something, or None."""
+    if HANDS_OFF.search(text):
+        paths = scope.get("paths") or [a["value"] for a in anchors(text) if a["type"] == "path"]
+        if paths:
+            return {"tools": ["Edit", "Write", "MultiEdit", "NotebookEdit"], "paths": paths}
+    ticked = [_term(m.group(2)) for m in NEG.finditer(text) if m.group(2).startswith("`")]
+    pair = choice(text)
+    target = ticked[0] if ticked else (pair[1] if pair and re.match(r"^[a-z][\w.-]*$", pair[1]) else None)
+    if not target:
+        return None
+    return {"tools": ["Bash"], "pattern": phrase_pattern(target), "blocks": target,
+            "alternative": pair[0] if pair else None}
+
+
+def parse_failure(error):
+    """(exit code or None, short signature) from PostToolUseFailure's merged `error` string."""
+    lines = [l.strip() for l in (error or "").splitlines() if l.strip()]
+    code = None
+    if lines and lines[0].lower().startswith("exit code"):
+        try:
+            code = int(lines[0].split()[-1])
+        except ValueError:
+            pass
+        lines = lines[1:]
+    hits = [l for l in lines if ENV_FAILURE.search(l)]
+    sig = (hits or lines or [""])[0]
+    return code, sig[:160]
+
+
+def words(cmd):
+    try:
+        toks = shlex.split(cmd)
+    except ValueError:
+        toks = cmd.split()
+    return toks
+
+
+def program(cmd):
+    toks = [t for t in words(cmd) if "=" not in t or t.startswith("-")]
+    return toks[0] if toks else ""
+
+
+def key_words(cmd):
+    out = set()
+    for w in words(cmd)[1:]:
+        if w.startswith("-") or "/" in w:
+            continue
+        out |= {p for p in re.split(r"[:._-]", w.lower()) if len(p) >= 3 and p not in {"run", "exec", "npx"}}
+    return out
+
+
+def is_env_failure(code, sig):
+    return code == 127 or bool(ENV_FAILURE.search(sig or ""))
+
+
+def fixes(failed, worked):
+    """Does `worked` look like the fix for `failed` (same job, different command)?"""
+    if failed.strip() == worked.strip() or program(worked) in PROBES or program(failed) in PROBES:
+        return False
+    return bool(key_words(failed) & key_words(worked)) or (
+        program(failed) == program(worked) and key_words(failed) != key_words(worked))
+
+
+def short(cmd, n=2):
+    """The first n words of a command, the part a lesson and its guard are about."""
+    toks = [t for t in words(cmd) if not t.startswith("-")]
+    return " ".join(toks[:n])
+
+
+def unsafe_shell(cmd):
+    """True if the command does more than run one program: chaining, pipes or substitution outside single quotes."""
+    q = None
+    for i, c in enumerate(cmd):
+        if q == "'":
+            q = None if c == "'" else q
+            continue
+        if c == "'" and q is None:
+            q = "'"
+        elif c == '"':
+            q = None if q == '"' else '"'
+        elif c == "`" or (c == "$" and cmd[i + 1:i + 2] == "("):
+            return True
+        elif q is None and c in ";&|<>\n":
+            return True
+    return False
