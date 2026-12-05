@@ -56,7 +56,7 @@ def ruling(**kw):
 
 
 def read(p):
-    return open(p, encoding="utf-8").read()
+    return ledger.read(p)
 
 
 class Schema(unittest.TestCase):
@@ -159,7 +159,7 @@ class Render(unittest.TestCase):
 class Hooks(unittest.TestCase):
     def test_recorded_events_fail_open(self):
         p = project()
-        for line in open(FIXTURES):
+        for line in ledger.read(FIXTURES).splitlines():
             rec = json.loads(line)
             rec["input"]["cwd"] = p
             res = subprocess.run([LAUNCHER, "hook", rec["event"]], input=json.dumps(rec["input"]),
