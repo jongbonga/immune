@@ -5,6 +5,7 @@
 - .claude/rules/immune-<scope>.md: active rulings scoped to paths, with `paths:` frontmatter, so
   Claude Code loads them only when it works on a matching file. Stale immune-*.md files are removed.
 - .immune/CASEBOOK.md: one paragraph per ruling, whatever its status.
+Adopted rulings (lines already in the project's own files) are not rendered again: they live in place.
 
 Every rendered line carries who, when, why and scope. No timestamps of its own and a stable order,
 so rendering twice changes nothing.
@@ -22,8 +23,10 @@ MAX_LINES = 40
 
 def scope_label(r):
     s = r["scope"]
-    parts = [", ".join(s[k]) for k in ("paths", "tasks", "tools") if s[k]]
-    return "; ".join(parts) or "whole project"
+    parts = [f"{k} {', '.join(s[k])}" if k != "paths" else ", ".join(s[k]) for k in ("paths", "tasks", "tools") if s[k]]
+    label = "; ".join(parts) or "whole project"
+    e = r.get("expires") or {}
+    return label + (f"; until {e['type']} {e['arg']}" if e.get("type", "never") != "never" else "")
 
 
 def line(r):
@@ -41,7 +44,7 @@ def slug(paths):
 
 
 def write_if_changed(target, text):
-    if os.path.exists(target) and open(target, encoding="utf-8").read() == text:
+    if os.path.exists(target) and ledger.read(target) == text:
         return False
     os.makedirs(os.path.dirname(target), exist_ok=True)
     ledger.write_atomic(target, text)
@@ -50,7 +53,7 @@ def write_if_changed(target, text):
 
 def claude_md(project, rulings, env):
     target = os.path.join(project, "CLAUDE.md")
-    old = open(target, encoding="utf-8").read() if os.path.exists(target) else ""
+    old = ledger.read(target)
     has_block = START in old and END in old
     if not rulings and not has_block:
         return False
@@ -94,7 +97,9 @@ def casebook(project, rulings, env):
             f"**{r['id']}** ({r['kind']}, {r['status']}). {r['text']} {r['who']} said so on {r['when'][:10]} "
             f"because {r['why']} It applies to: {scope_label(r)}. Source: \"{r['source']['quote']}\" "
             f"(session {r['source']['session'][:8]}). Hits: {r['hits']}, violations: {r['violations']}"
-            + (f", overruled by {r['overruled_by']}" if r.get("overruled_by") else "") + ".")
+            + (f", overruled by {r['overruled_by']}" if r.get("overruled_by") else "") + "."
+            + (f" Lives in {r['file']}." if r.get("origin") == "adopted" else "")
+            + (f" Note: {r['proof']}." if r.get("proof") else ""))
         paras.append("")
     return write_if_changed(os.path.join(ledger.home(project), "CASEBOOK.md"), scrub("\n".join(paras), env))
 
@@ -103,7 +108,7 @@ def render(project):
     """Write all three outputs from the ledger. Returns True if any file changed."""
     env = env_values(project)
     all_rulings = list(ledger.load(project).values())
-    active = [r for r in all_rulings if r["status"] == "active"]
+    active = [r for r in all_rulings if r["status"] == "active" and r.get("origin") != "adopted"]
     unscoped = [r for r in active if not any(r["scope"].values())]
     scoped = [r for r in active if r["scope"]["paths"]]
     changed = claude_md(project, unscoped, env)
