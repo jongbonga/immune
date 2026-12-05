@@ -1,0 +1,27 @@
+#!/bin/sh
+# immune: the one entry point for every hook and CLI call.
+# Finds Python 3 (stdlib only, 3.9+). If there is none, hooks fail open with a short warning
+# instead of breaking the session; a hook never exits 2 from here, so nothing is blocked by accident.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+py=""
+for c in python3 python; do
+  if command -v "$c" >/dev/null 2>&1 &&
+     "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+    py="$c"; break
+  fi
+done
+
+if [ -z "$py" ]; then
+  if [ "$1" = hook ]; then
+    cat >/dev/null
+    if [ "$2" = SessionStart ]; then
+      printf '%s\n' '{"systemMessage":"immune: Python 3.9+ was not found, so project memory is off for this session. Install python3 to turn it on."}'
+    fi
+    exit 0
+  fi
+  echo "immune: Python 3.9+ is required (python3 not found)." >&2
+  exit 1
+fi
+
+PYTHONPATH="$root/lib${PYTHONPATH:+:$PYTHONPATH}" exec "$py" -B -m immune "$@"
