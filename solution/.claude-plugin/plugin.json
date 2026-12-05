@@ -1,5 +1,8 @@
 {
-  "name": "never-say-it-twice",
+  "name": "immune",
   "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "description": "Project memory for Claude Code: keeps what was agreed and why, scopes it, expires it, and blocks repeat offences.",
+  "author": {
+    "name": "jongbonga"
+  }
 }

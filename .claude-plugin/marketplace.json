@@ -1,11 +1,13 @@
 {
-  "name": "never-say-it-twice",
-  "owner": { "name": "Your name" },
+  "name": "immune",
+  "owner": {
+    "name": "jongbonga"
+  },
   "plugins": [
     {
-      "name": "never-say-it-twice",
+      "name": "immune",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "Project memory for Claude Code: keeps what was agreed and why, scopes it, expires it, and blocks repeat offences."
     }
   ]
 }
