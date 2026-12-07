@@ -12,7 +12,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "solution", "lib"))
-from immune import hooks, ledger  # noqa: E402
+from immune import hooks, ledger, sense  # noqa: E402
 
 LAUNCHER = os.path.join(ROOT, "solution", "bin", "immune")
 RECORDED = {}
@@ -68,10 +68,10 @@ class Job(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
         return res.stdout + res.stderr
 
-    def bash(self, cmd):
+    def bash(self, cmd, stdout=""):
         self.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
         return self.hook("PostToolUse", tool_name="Bash", tool_input={"command": cmd},
-                         tool_response={"stdout": "", "stderr": ""})
+                         tool_response={"stdout": stdout, "stderr": ""})
 
     def rulings(self, status="active"):
         return [r for r in ledger.load(self.p).values() if r["status"] == status]
@@ -228,6 +228,45 @@ class Learn(Job):
         for _ in range(2):
             out = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": "cd api && npm test"})
             self.assertNotIn("permissionDecision", (out or {}).get("hookSpecificOutput", {}))
+
+    def test_T7d_failure_hidden_by_a_pipe_is_still_a_lesson(self):
+        # Seen live: the pipe makes the call a success, so only PostToolUse fires.
+        self.bash("make test 2>&1 | head -50", stdout="make: *** No rule to make target `test'.  Stop.")
+        self.bash("ls -la")
+        self.bash("make unit 2>&1", stdout="Ran 1 test in 0.000s\n\nOK")
+        md = self.read("CLAUDE.md")
+        self.assertIn("Use `make unit`, not `make test`.", md)
+        self.assertIn("No rule to make target", md)
+        self.assertNotIn("exit None", md)
+
+    def test_T7e_failure_hidden_by_an_exit_echo(self):
+        self.bash('npm run test:unit; echo "exit: $?"', stdout='npm error Missing script: "test:unit"\nexit: 1')
+        self.bash("make unit")
+        self.assertIn("Use `make unit`, not `npm run test:unit`.", self.read("CLAUDE.md"))
+
+    def test_T7f_piped_output_that_only_mentions_an_error_is_not_a_failure(self):
+        self.bash("git log --oneline | head -5", stdout="abc123 Fix command not found in the deploy script")
+        self.bash("cat build.log | tail -3", stdout="sh: foo: command not found")
+        self.bash("make unit 2>&1 | tail -5", stdout="Ran 1 test in 0.000s\n\nOK")
+        self.bash("git log --stat")
+        self.assertEqual(ledger.load(self.p), {})
+
+    def test_T7h_a_piped_command_that_worked_is_not_a_failure(self):
+        self.bash("npm install 2>&1 | tail -5", stdout="npm warn EBADENGINE Unsupported engine {\nadded 120 packages")
+        self.bash("npm run build")
+        self.bash('npm run lint; echo "exit: $?"', stdout="npm error Missing script hint shown in docs\nexit: 0")
+        self.bash("npm run lint:fix")
+        self.bash('git commit -m "wip; echo x" 2>&1 | tail -1', stdout="[main abc1234] wip; echo x")
+        self.assertEqual(ledger.load(self.p), {})
+        self.assertEqual(sense.bare('git commit -m "wip; echo x"'), 'git commit -m "wip; echo x"')
+        self.assertEqual(sense.bare("make build && echo done"), "make build && echo done")
+
+    def test_T7g_plumbing_is_not_part_of_the_lesson(self):
+        self.fail("make test 2>&1", "Exit code 2\nmake: *** No rule to make target `test'.  Stop.")
+        self.bash("git status 2>&1")  # shares only the redirection with the failure: not its fix
+        self.assertEqual(ledger.load(self.p), {})
+        self.bash("make unit 2>/dev/null | tail -20")
+        self.assertIn("Use `make unit`, not `make test`.", self.read("CLAUDE.md"))
 
     def test_T7b_real_test_failure_is_not_a_lesson(self):
         self.fail("pytest tests/", "Exit code 1\nFAILED tests/test_x.py::test_a - assert 1 == 2")

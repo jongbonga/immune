@@ -6,6 +6,10 @@ The primary recorder is the session's own Claude, told at SessionStart to file d
 Spike facts (Claude Code 2.1.x): a failed Bash call fires only PostToolUseFailure, whose `error` is
 one string "Exit code N\\n<stdout and stderr merged>"; a successful one fires PostToolUse with
 tool_response.stdout/stderr and no exit code.
+
+Live-test fact: Claude often runs `make test 2>&1 | head -50` or `cmd; echo "exit: $?"`. The pipe or
+the echo decides the exit status, so the call counts as a success even when `cmd` failed. bare() takes
+that plumbing off, and masked_failure() reads the output of such a call for the failure instead.
 """
 import re
 import shlex
@@ -33,6 +37,75 @@ ENV_FAILURE = re.compile(
     r"modulenotfounderror|cannot find module|enoent|^usage:|unrecognized (?:option|argument|command)|"
     r"not installed|requires (?:node|python|ruby|java|go|version|a newer)|unsupported engine|did you mean|"
     r"permission denied|no module named", re.I | re.M)
+
+
+FILTERS = {"head", "tail", "grep", "egrep", "rg", "tee", "cat", "less", "more", "sed", "awk", "cut", "sort", "uniq",
+           "wc", "tr", "column", "fold", "nl", "xargs"}
+REDIRECT = re.compile(r"\s*(?<![\w/.-])\d?(?:>>?|>&|&>)\s*(?:&\d|/dev/null)(?=\s|$|[;|&])")
+SPEAKERS = {"sh", "bash", "zsh", "dash", "env", "error", "usage", "fatal", "npm", "pnpm", "yarn", "traceback",
+            "modulenotfounderror", "importerror", "filenotfounderror", "permissionerror"}
+STATUS_TAIL = re.compile(r"\s*(?:;|\|\|)\s*(?:echo|printf|true|:)(?:\s[^;|&]*)?$")  # not &&: it hides nothing
+# With no exit code to go by, only output that says the command never started counts as a failure.
+NEVER_RAN = re.compile(
+    r"command not found|: not found$|no rule to make target|missing script|unknown (?:command|script|target)|"
+    r"is not recognized|no module named|cannot find module", re.I)
+
+
+def bare(cmd):
+    """The command without its output plumbing: redirections to /dev/null or another stream, a trailing
+    pipe into a filter (`| head -50`), a trailing `; echo "exit: $?"` or `|| true`. `cd api && npm test`
+    stays whole. Returns the command unchanged when nothing safe can be taken off."""
+    cmd = (cmd or "").strip()
+    if not cmd or any(c in cmd for c in "`\n") or "$(" in cmd or "<<" in cmd:
+        return cmd
+    out = cmd
+    while True:
+        m = STATUS_TAIL.search(out)
+        new = out[:m.start()] if m and _outside_quotes(out, m.start()) else out
+        cut = new.rfind("|")
+        if cut > 0 and new[cut - 1] != "|" and new[cut + 1:cut + 2] != "|" and _outside_quotes(new, cut) and \
+                program(new[cut + 1:]) in FILTERS and not re.search(r"[;&|]", new[cut + 1:]):
+            new = new[:cut]
+        new = new.strip()
+        if new == out:
+            break
+        out = new
+    return _no_redirects(out) or cmd
+
+
+def _outside_quotes(text, i):
+    return text[:i].count("'") % 2 == 0 and text[:i].count('"') % 2 == 0
+
+
+def _no_redirects(cmd):
+    return REDIRECT.sub(lambda m: "" if _outside_quotes(cmd, m.start()) else m.group(0), cmd).strip()
+
+
+def masks_status(cmd):
+    """True if the command's own exit status is hidden by a pipe or a trailing echo, `|| true` and the like."""
+    cmd = (cmd or "").strip()
+    return _no_redirects(cmd) != bare(cmd)
+
+
+def masked_failure(cmd, output):
+    """A short failure signature if this successful call hid an environment failure of its command, else None."""
+    prog = program(bare(cmd)).rsplit("/", 1)[-1].lower()
+    if not masks_status(cmd) or not prog or prog in PROBES:
+        return None
+    lines = [l.strip() for l in (output or "").splitlines() if l.strip()]
+    if "$?" in cmd and lines:  # `cmd; echo "exit: $?"` prints the real status: believe it
+        status = re.findall(r"\d+", lines[-1])
+        if status and int(status[-1]) == 0:
+            return None
+    for line in lines:
+        if not NEVER_RAN.search(line) or re.search(r"\bwarn", line, re.I):
+            continue
+        # The line must be the tool or the shell reporting, not output that merely mentions an error
+        # (`git log | head` showing a commit titled "Fix command not found").
+        first = line.split()[0].rstrip(":").rsplit("/", 1)[-1].lower()
+        if first in SPEAKERS | {prog}:
+            return line[:160]
+    return None
 
 
 def score(prompt):

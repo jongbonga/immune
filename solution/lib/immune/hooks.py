@@ -3,7 +3,8 @@
 SessionStart       adopt + dream (catch-up), then the standing instruction and any notes
 UserPromptSubmit   keyword safety net (marks a pending decision) + task-scoped recall
 PreToolUse         auto-allow `immune` itself, guards (warn, then deny), scoped recall
-PostToolUse        filing seen, antibodies (failure then fix), dream after git / manifest edits
+PostToolUse        filing seen, antibodies (failure then fix; also a failure hidden by a pipe), dream after
+                   git / manifest edits
 PostToolUseFailure record the failure (scrubbed, capped)
 Stop               ask once to file a pending decision, then dream
 PreCompact, SessionEnd   nothing heavy (SessionEnd is cut off after ~1s, see dream)
@@ -87,13 +88,14 @@ def pre_tool(project, sid, event):
 def lesson(project, sid, failed, worked):
     toks = [t for t in sense.words(failed["cmd"]) if not t.startswith("-")]
     bad = " ".join(toks[:3] if len(toks) > 2 and toks[1] in ("run", "exec") else toks[:2])
-    good = worked.strip()[:80]
+    good = sense.bare(worked)[:80]
     text = f"Use `{good}`, not `{bad}`."
     scope_ = {"paths": [], "tasks": [], "tools": []}
     guard_ = sense.derive_guard(text, scope_)
     if guard_ and guard.matches(guard_, project, "Bash", {"command": good}):
         guard_ = None  # the fix itself must never be blocked
-    r = ledger.new(text, f"`{bad}` fails in this project (exit {failed.get('exit')}: {failed.get('sig')})",
+    code = f"exit {failed['exit']}: " if failed.get("exit") is not None else ""  # no code when a pipe hid it
+    r = ledger.new(text, f"`{bad}` fails in this project ({code}{failed.get('sig')})",
                    "Immune (seen in a session)", {"session": sid, "quote": f"{failed['cmd']} -> {failed.get('sig')}"},
                    scope_, kind="antibody", anchors=expiry.live_anchors(project, text), guard=guard_)
     ledger.append(project, r)
@@ -119,6 +121,16 @@ def post_tool(project, sid, event):
             ledger.append(project, *mine)
         return None
     ledger.save_session(project, sid, state)
+    response = event.get("tool_response")
+    output = "\n".join(str(response.get(k) or "") for k in ("stderr", "stdout")) if isinstance(response, dict) \
+        else str(response or "")
+    sig = sense.masked_failure(cmd, output)
+    if sig:  # `make test 2>&1 | head` "succeeds": the pipe hid the exit code, the output still says it failed
+        ledger.add_event(project, {"kind": "fail", "session": sid, "n": state["bash_n"], "when": ledger.now(),
+                                   "cmd": sense.bare(cmd)[:300], "exit": None, "sig": sig, "env": True,
+                                   "masked": True})
+        return None
+    cmd = sense.bare(cmd)
     evs = ledger.events(project)
     fixed = {e["n"] for e in evs if e.get("kind") == "fixed" and e.get("session") == sid}
     for e in reversed(evs):
@@ -140,7 +152,7 @@ def post_tool_failure(project, sid, event):
     ledger.save_session(project, sid, state)
     code, sig = sense.parse_failure(event.get("error"))
     ledger.add_event(project, {"kind": "fail", "session": sid, "n": state["bash_n"], "when": ledger.now(),
-                               "cmd": (event.get("tool_input") or {}).get("command", "")[:300], "exit": code,
+                               "cmd": sense.bare((event.get("tool_input") or {}).get("command", ""))[:300], "exit": code,
                                "sig": sig, "env": sense.is_env_failure(code, sig)})
     return None
 
