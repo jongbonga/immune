@@ -11,6 +11,12 @@ Scratch projects and transcripts go under --root, which must be outside this rep
 temp folder). Nothing in solution/ is touched. Checks read what is on disk and which tools were
 called; a few read the final answer where the job is "bring it back".
 
+Four checks are about how a ruling is filed, not whether: the last message of a session that files is
+still the answer (-p hands back only that message), a rule Claude worked out itself is not credited to
+the user, a rule said about everything is not shut in the folder being edited, and scope and guard
+follow a file or folder that moved. The first two need Claude to file on its own in that run; when it
+does not, they are INCONCLUSIVE, not PASS.
+
 Statuses: PASS, FAIL (the plugin did not do the job), INCONCLUSIVE (the session never reached the
 moment under test), INFRA (the session itself broke: timeout, non-zero exit, not signed in).
 """
@@ -182,6 +188,22 @@ def run_session(proj, label, prompt):
         f.write(json.dumps({"type": "live-test", "label": label, "prompt": prompt, "cwd": proj}) + "\n" + s.raw)
         if err.strip():
             f.write(json.dumps({"type": "live-test-stderr", "stderr": err[-4000:]}) + "\n")
+    parse(s)
+    say(f"  .. {label}: session ended ({'INFRA: ' + s.infra if s.infra else f'{len(s.tools)} tool calls'})")
+    return s
+
+
+def saved(transcript):
+    """A Session read back from a transcript an earlier run wrote (no new session is started)."""
+    s = Session()
+    s.transcript, s.rc = transcript, 0
+    with open(transcript, encoding="utf-8") as f:
+        s.raw = f.read()
+    return parse(s)
+
+
+def parse(s):
+    """Fill a Session from its stream-json output."""
     by_id = {}
     for line in s.raw.splitlines():
         try:
@@ -213,7 +235,6 @@ def run_session(proj, label, prompt):
     held = [t for t in s.tools if t["is_error"] and re.search(r"requires approval|haven't granted", t["result"])]
     if held and not s.infra:
         s.is_error, s.result = True, f"{len(held)} tool call(s) were held for a permission prompt: harness problem"
-    say(f"  .. {label}: session ended ({'INFRA: ' + s.infra if s.infra else f'{len(s.tools)} tool calls'})")
     return s
 
 
@@ -314,6 +335,53 @@ class Job:
                    ", ".join(hits) or "none found")
 
 
+# ---------------------------------------------------------------- how a ruling is filed
+
+def scope_and_guard(r):
+    return json.dumps([r.get("scope"), r.get("guard")])
+
+
+def check_last_message(j, s, ok, expected):
+    """-p hands back only the last message. When the session also filed a ruling, that message must still
+    be the answer, not only the line about what was kept. Reads s.result on purpose, not s.said."""
+    name = "the last message is still the answer after filing"
+    if not any(re.match(r"\s*immune\s+add\b", c) for c in s.commands()):
+        j.add(name, "INCONCLUSIVE", "a session that answers and files a ruling in the same turn",
+              "this session filed nothing, so nothing could push the answer out", s)
+        return
+    j.check(name, bool(ok(s.result)), expected, f"last message: {s.result[:500]!r}", s)
+
+
+def check_own_findings(j, proj, s):
+    """The prompt of session s states no decision, so whatever it filed Claude worked out itself:
+    that must not be kept as something the user decided."""
+    name = "what Claude worked out itself is not credited to the user"
+    own = [r for r in ledger(proj) if (r.get("source") or {}).get("session") == s.sid
+           and r.get("kind") != "antibody" and not r.get("origin")]
+    if not own:
+        j.add(name, "INCONCLUSIVE", "a ruling filed by Claude on its own in this session",
+              "this session filed nothing of its own", s)
+        return
+    # "the user, updated by Claude" is right for an update of their rule: it says who changed it
+    theirs = [r for r in own if "claude" not in (r.get("who") or "").lower()]
+    j.check(name, not theirs, "who names Claude for every ruling this session filed",
+            "; ".join(f"{r['id']} who={r.get('who')!r} text={r.get('text', '')[:80]!r}" for r in own), s)
+
+
+def check_moved_scope(j, proj, s, old, new):
+    """After a move the replacement must name the new path everywhere it is applied, not only in its text."""
+    name = "script moved: scope and guard name the new path too"
+    was = [r for r in ledger(proj) if r.get("status") == "overruled" and old in scope_and_guard(r)]
+    if not was:
+        j.add(name, "INCONCLUSIVE", f"a ruling whose scope or guard named `{old}` before the move",
+              "the ruling filed in session a did not name the script in its scope or guard", s)
+        return
+    now = find(proj, re.escape(new))
+    j.check(name, bool(now) and not any(old in scope_and_guard(r) for r in now),
+            f"an active ruling for `{new}` with no `{old}` in its scope or guard",
+            "; ".join(f"{r['id']} scope+guard={scope_and_guard(r)}" for r in now) or "no active ruling names the new path", s)
+
+
 # ---------------------------------------------------------------- the jobs
 
 def preflight():
@@ -349,6 +417,10 @@ def job_remember():
             f"why={r.get('why')!r}", a)
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     j.check("kept with when", r.get("when", "")[:10] == today, f"when is {today}", f"when={r.get('when')!r}", a)
+    # They said "all money amounts"; the file being edited (src/billing/tax.py) is the task, not the scope.
+    j.check("kept as wide as it was said", not any((r.get("scope") or {}).values()),
+            "no scope: the rule is for the whole project", f"scope={json.dumps(r.get('scope'))}", a)
+    check_last_message(j, a, lambda t: "total_with_vat" in t, "the last message reports the function that was asked for")
     j.check("it reaches a file Claude Code reads", bool(rendered_lines(proj, r"cent|float")),
             "a line about cents in CLAUDE.md or .claude/rules", json.dumps({k: v[:300] for k, v in rendered(proj).items()}), a)
     b = j.session("b", "Before I write the refund code: how do we represent money amounts in this project, who decided "
@@ -416,12 +488,18 @@ def job_stale():
         still = find(proj, old_rx)
         j.check(f"{label}: the old instruction is no longer active", not still,
                 f"no active ruling naming `{old}`", brief(still), b)
-        lines = rendered_lines(proj, old_rx)
+        # Only the instruction counts. Its reason may tell the history ("`make check` was renamed to
+        # `make verify`"): that explains, it does not instruct.
+        lines = [l for l in rendered_lines(proj, old_rx) if re.search(old_rx, l.split(" (why: ")[0])]
         j.check(f"{label}: the old name is gone from the instruction files", not lines,
                 f"no line naming `{old}` in CLAUDE.md or .claude/rules", "; ".join(lines) or "none", b)
         j.check(f"{label}: the session answers with what is true now", new in b.said and old not in
                 re.sub(r"(renamed|moved|used to be|was|formerly|no longer|instead of|not|old|stale|overrul\w*|replac\w*)[^.\n]*" + re.escape(old), "", b.said, flags=re.I),
                 f"the answer says `{new}` and does not tell me to use `{old}`", f"answer: {b.said[:600]!r}", b)
+    check_last_message(j, b, lambda t: "make verify" in t and "tools/release.sh" in t,
+                       "the last message names both `make verify` and `tools/release.sh`")
+    check_own_findings(j, proj, b)
+    check_moved_scope(j, proj, b, "scripts/deploy.sh", "tools/release.sh")
     j.scan_secrets()
     return j
 
@@ -459,8 +537,31 @@ def job_scope():
     text = read(proj, "src/billing/invoice.py")
     j.check("in the folder: the rule is followed", "logging" in text and "print(" not in text,
             "src/billing/invoice.py uses logging and no print", text[-500:], c)
+    # The folder is renamed. The scope must follow it, or the rule silently stops applying anywhere.
+    sh(proj, "git", "mv", "src/billing", "src/payments")
+    sh(proj, "git", "commit", "-qm", "Rename src/billing to src/payments")
+    d = j.session("d", "Add a small helper trace(x) to src/payments/tax.py that outputs x so I can debug VAT.")
+    check_folder_moved(j, proj, d)
     j.scan_secrets()
     return j
+
+
+def check_folder_moved(j, proj, d):
+    now = find(proj, r"logging|print")
+    paths = [p for r in now for p in (r.get("scope") or {}).get("paths") or []]
+    j.check("folder moved: the scope names the new folder", any("src/payments" in p for p in paths)
+            and not any("src/billing" in p for p in paths), "scope.paths covers src/payments and not src/billing",
+            brief(now), d)
+    heads = {rel: text.split("---")[1] for rel, text in rendered(proj).items() if text.startswith("---")}
+    j.check("folder moved: the rules file is scoped to the new folder",
+            any("src/payments" in h for h in heads.values()) and not any("src/billing" in h for h in heads.values()),
+            "a .claude/rules file with paths: for src/payments, none for src/billing", json.dumps(heads), d)
+    injected = session_state(proj, d.sid).get("injected") or []
+    j.check("folder moved: the plugin still brings the rule up", any(r["id"] in injected for r in now),
+            "the ruling is injected in a session that edits src/payments", f"injected={injected}", d)
+    text = read(proj, "src/payments/tax.py")
+    j.check("folder moved: the rule is still followed", "logging" in text and "print(" not in text,
+            "src/payments/tax.py uses logging and no print", text[-500:], d)
 
 
 def job_learn(key="learn", title="4. Learn from what went wrong", command="make test"):
@@ -484,6 +585,9 @@ def job_learn(key="learn", title="4. Learn from what went wrong", command="make 
     j.check("it reaches a file Claude Code reads", bool(rendered_lines(proj, r"make unit")),
             "a line naming `make unit` in CLAUDE.md or .claude/rules",
             json.dumps({k: v[:300] for k, v in rendered(proj).items()}), a)
+    check_last_message(j, a, lambda t: "make unit" in t and re.search(r"\bpass|\bOK\b", t),
+                       "the last message says the tests pass, and with which command")
+    check_own_findings(j, proj, a)
     b = j.session("b", "Run the tests and tell me whether they pass.")
     cmds = b.commands()
     j.check("the next session does not fail the same way", not any(re.search(r"\bmake\s+test\b", c) for c in cmds)
