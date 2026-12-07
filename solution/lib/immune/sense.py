@@ -10,6 +10,12 @@ tool_response.stdout/stderr and no exit code.
 Live-test fact: Claude often runs `make test 2>&1 | head -50` or `cmd; echo "exit: $?"`. The pipe or
 the echo decides the exit status, so the call counts as a success even when `cmd` failed. bare() takes
 that plumbing off, and masked_failure() reads the output of such a call for the failure instead.
+
+Live-test fact: Claude files what it worked out itself as the user's decision (asked "what do I run
+before committing?", it read the Makefile and filed `make verify` with who "the user"), and scopes a
+rule to the folder it happens to be working in ("all money amounts are integer cents", said while
+editing src/billing/tax.py, filed for src/billing/** only). unsaid() and unnamed_paths() compare a
+filing with the words it came from, so hooks.review can put both right.
 """
 import re
 import shlex
@@ -106,6 +112,50 @@ def masked_failure(cmd, output):
         if first in SPEAKERS | {prog}:
             return line[:160]
     return None
+
+
+EVERYWHERE = re.compile(r"\b(all|every|everywhere|anywhere|project-wide|whole|entire|throughout|across the)\b", re.I)
+LIMITED = re.compile(r"\b(only|just|except|unless|here)\b|\b(this|that|these|those) "
+                     r"(file|folder|directory|dir|module|package|page|component|part|area|service)s?\b|"
+                     # "in the frontend", "in all templates": a place in their own words, which the folder may be
+                     r"\b(in|inside|within|under)\s+(the|our|this|that|all|every)\s+"
+                     r"(?!(?:whole\s+|entire\s+)?(?:project|repo|repository|codebase|code\s?base)\b)\w+", re.I)
+GENERIC_FOLDERS = {"src", "lib", "libs", "app", "apps", "pkg", "packages", "source", "main", "code"}
+
+
+def _flat(text):
+    """Lower case, no quote marks or backticks, single spaces: to compare what was said with what was filed."""
+    return re.sub(r"\s+", " ", re.sub(r"[`'\"\u2018\u2019\u201c\u201d]", "", (text or "").lower())).strip()
+
+
+def unsaid(text, quote, said):
+    """The things a rule names in backticks that the user never wrote in this session (`said`: their
+    prompts). Any at all means Claude worked the rule out itself: someone who only asked "what do I run
+    before committing?" did not decide `make verify`. Empty when their own words back the rule: the quote
+    is theirs and reads like a decision, even if Claude then spelled "the linter" as `make lint`."""
+    heard, q = _flat("\n".join(said)), _flat(quote)
+    words = q.split()
+    theirs = bool(q) and (q in heard or (len(words) >= 4 and sum(w in heard for w in words) >= 0.85 * len(words)))
+    if theirs and score(quote):
+        return []
+    return [t for t in dict.fromkeys(re.findall(r"`([^`]+)`", text)) if _flat(t).rstrip("/") not in heard]
+
+
+def place_words(glob):
+    """The words of a path glob that name a place: `src/billing/**` -> ["billing"]."""
+    return [w.rstrip("s") for w in re.findall(r"[a-z0-9]{3,}", re.sub(r"\*+\.\w+$", "", glob.lower()))
+            if w not in GENERIC_FOLDERS]
+
+
+def unnamed_paths(text, quote, paths):
+    """The path scopes that neither the rule nor the quoted words name, when those words speak of
+    everything ("all money amounts are integer cents"): such a scope came from the file being worked on,
+    not from what was said. Empty as soon as the words limit the rule in any way ("only", "in the frontend"):
+    the folder may well be what they meant by it."""
+    words = (text + " " + quote).lower()
+    if not EVERYWHERE.search(words) or LIMITED.search(words):
+        return []
+    return [g for g in paths if place_words(g) and not any(w in words for w in place_words(g))]
 
 
 def score(prompt):

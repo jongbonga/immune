@@ -5,6 +5,7 @@ IMMUNE_NOW fakes the clock.
 """
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,11 @@ class Job(unittest.TestCase):
         return self.hook("PostToolUse", tool_name="Bash", tool_input={"command": cmd},
                          tool_response={"stdout": stdout, "stderr": ""})
 
+    def file(self, *args):
+        """`immune add` the way a session does it: the real call, then the hooks around it with its output."""
+        out = self.add(*args)
+        return self.ctx(self.bash("immune add " + shlex.join(args), stdout=out))
+
     def rulings(self, status="active"):
         return [r for r in ledger.load(self.p).values() if r["status"] == status]
 
@@ -122,6 +128,55 @@ class Remember(Job):
         self.hook("PostToolUse", tool_name="Bash", tool_input={"command": cmd}, tool_response={"stdout": ""})
         self.assertIsNone(self.hook("Stop", stop_hook_active=False))
         self.assertEqual(self.rulings()[0]["source"]["session"], self.sid)
+
+    def test_T15c_the_answer_stays_the_last_word(self):
+        self.assertIn("File before you write your answer", hooks.STANDING)
+        self.assertNotIn("After filing, say in one short line", hooks.STANDING)
+        told = self.file("--text", "Squash-merge PRs.", "--why", "readable history")
+        self.assertIn("closing message of this turn must stand alone as the answer", told)
+        self.hook("UserPromptSubmit", prompt="From now on we always squash-merge PRs, history stays readable")
+        reason = self.hook("Stop", stop_hook_active=False)["reason"]
+        self.assertIn("then give your previous answer again in full", reason)
+        self.assertIn("repeat your previous answer as it was", reason)
+
+    def test_T2b_what_claude_worked_out_is_not_credited_to_the_user(self):
+        self.hook("UserPromptSubmit", prompt="Always run `make check` before committing, because it runs the lint "
+                                             "and the tests together.")
+        self.file("--text", "Always run `make check` before committing", "--why", "It runs the lint and the tests",
+                  "--quote", "Always run `make check` before committing, because it runs the lint and the tests "
+                  "together.", "--tasks", "commit")
+        old = self.rulings()[0]
+        self.assertEqual(old["who"], "the user")  # they said it, in so many words
+        self.hook("UserPromptSubmit", prompt="What do I run before committing, and how do I deploy? Just tell me, "
+                                             "don't run anything.")
+        told = self.file("--text", "Deploy with `tools/release.sh`.", "--why", "seen in the repo",
+                         "--quote", "how do I deploy?", "--tasks", "deploy")
+        found = [r for r in self.rulings() if "release.sh" in r["text"]][0]
+        self.assertEqual(found["who"], "Claude (own finding, not said by the user)")
+        self.assertIn("never mention `tools/release.sh`", found["proof"])
+        self.assertIn(f"{found['id']} is kept as your own finding", told)
+        self.assertIn("Claude (own finding", self.read(".immune/CASEBOOK.md"))
+        self.file("--text", "Always run `make verify` before committing", "--why", "make check was renamed",
+                  "--quote", "What do I run before committing", "--tasks", "commit", "--overrules", old["id"])
+        new = [r for r in self.rulings() if "make verify" in r["text"]][0]
+        self.assertEqual(new["who"], "the user, updated by Claude")  # their rule, Claude's update
+        self.assertEqual(new["source"]["session"], self.sid)
+
+    def test_T2c_what_they_did_say_stays_theirs(self):
+        self.add("--text", "Publish with `make ship`.", "--why", "typed by hand in a terminal")
+        self.hook("UserPromptSubmit", prompt="From now on always run the linter before pushing, CI is slow.")
+        told = self.file("--text", "Run `make lint` before `git push`.", "--why", "CI is slow",
+                         "--quote", "From now on always run the linter before pushing")
+        self.assertNotIn("own finding", told)
+        self.file("--text", "Tag releases with `make tag`.", "--why", "Ana wants tags", "--who", "Ana (ops) via the user",
+                  "--quote", "the linter")
+        self.assertEqual({r["who"] for r in self.rulings()}, {"the user", "Ana (ops) via the user"})
+        self.sid = "sess-with-no-prompt-seen"
+        self.file("--text", "Run `make e2e` before a release.", "--why", "not stated")
+        self.assertEqual({r["who"] for r in self.rulings()}, {"the user", "Ana (ops) via the user"})
+        self.hook("UserPromptSubmit", prompt="x" * 5000 + " and always run `make smoke` after a deploy")
+        self.file("--text", "Run `make smoke` after a deploy.", "--why", "not stated", "--quote", "what next?")
+        self.assertEqual({r["who"] for r in self.rulings()}, {"the user", "Ana (ops) via the user"})  # cut short: no verdict
 
     def test_T16_only_plain_immune_calls_are_auto_allowed(self):
         for cmd in ("immune list; rm -rf src", "immune add --text \"$(cat .env)\" --why x", "immune list | sh"):
@@ -176,6 +231,78 @@ class Expire(Job):
         self.assertNotIn("`npm run test:unit`", md)
         self.assertEqual(len(self.rulings()), 1)
 
+    def test_T5c_scope_and_guard_follow_a_moved_file(self):
+        self.write("scripts/deploy.sh", "#!/bin/sh\necho ship\n")
+        self.write("src/gen/schema.py", "TABLES = 3\n")
+        self.commit("files")
+        self.add("--text", "Always deploy through `scripts/deploy.sh`, never by hand.", "--why", "it tags the release",
+                 "--tasks", "deploy", "--tools", "scripts/deploy.sh")
+        self.add("--text", "Leave `src/gen/schema.py` alone, it is generated.", "--why", "edits are overwritten")
+        os.makedirs(os.path.join(self.p, "tools"))
+        sh(self.p, "git", "mv", "scripts/deploy.sh", "tools/release.sh")
+        sh(self.p, "git", "mv", "src/gen", "src/generated")
+        self.commit("move")
+        self.bash("git commit -m move")
+        live = json.dumps([(r["text"], r["scope"], r["guard"], r["anchors"]) for r in self.rulings()])
+        self.assertNotIn("scripts/deploy.sh", live)  # the quote keeps their words; nothing that is applied does
+        self.assertNotIn("src/gen/", live)
+        deploy = [r for r in self.rulings() if "deploy" in r["text"]][0]
+        self.assertIn("`tools/release.sh`", deploy["text"])
+        self.assertEqual(deploy["scope"], {"paths": [], "tasks": ["deploy"], "tools": ["tools/release.sh"]})
+        hit = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": "tools/release.sh v2"})
+        self.assertIn("never by hand", self.ctx(hit))
+        gen = [r for r in self.rulings() if "generated" in r["text"]][0]
+        self.assertEqual(gen["guard"]["paths"], ["src/generated/schema.py"])
+        edit = {"file_path": os.path.join(self.p, "src/generated/schema.py"), "old_string": "3", "new_string": "4"}
+        self.assertIn("WARNING from Immune", self.ctx(self.hook("PreToolUse", tool_name="Edit", tool_input=edit)))
+
+    def test_T5d_a_folder_scope_follows_the_folder(self):
+        self.write("src/billing/__init__.py", "")
+        self.write("src/billing/pay.py", "FEE = 30\n")
+        self.write("src/billing/tax/vat.py", "VAT = 21\n")
+        self.commit("billing")
+        self.add("--text", "Use the logging module, never print.", "--why", "logs go to the audit trail",
+                 "--paths", "src/billing/**")
+        sh(self.p, "git", "mv", "src/billing", "src/payments")
+        self.write("notes/empty.txt", "")  # git may pair the empty __init__.py with this one instead
+        self.bash("git mv src/billing src/payments")  # not committed yet: git shows no rename, so nothing changes
+        self.assertEqual(self.rulings()[0]["scope"]["paths"], ["src/billing/**"])
+        self.commit("billing is now payments")
+        self.bash("git commit -m 'billing is now payments'")
+        self.assertEqual([r["scope"]["paths"] for r in self.rulings()], [["src/payments/**"]])
+        self.assertIn("src/payments/**", self.read(".claude/rules/immune-src-payments.md"))
+        self.assertFalse(os.path.exists(os.path.join(self.p, ".claude/rules/immune-src-billing.md")))
+        hit = self.hook("PreToolUse", tool_name="Edit", tool_input={"file_path": os.path.join(self.p, "src/payments/tax/vat.py")})
+        self.assertIn("logging module", self.ctx(hit))
+
+    def test_T5e_an_unclear_move_leaves_the_scope_alone(self):
+        self.write("src/billing/pay.py", "FEE = 30\n")
+        self.write("src/billing/vat.py", "VAT = 21\n")
+        self.commit("billing")
+        self.add("--text", "Use the logging module, never print.", "--why", "logs go to the audit trail",
+                 "--paths", "src/billing/**")
+        os.makedirs(os.path.join(self.p, "src/pay"))
+        os.makedirs(os.path.join(self.p, "src/tax"))
+        sh(self.p, "git", "mv", "src/billing/pay.py", "src/pay/pay.py")
+        sh(self.p, "git", "mv", "src/billing/vat.py", "src/tax/vat.py")
+        self.commit("split billing")
+        self.bash("git commit -m 'split billing'")
+        self.assertEqual([(r["status"], r["scope"]["paths"]) for r in ledger.load(self.p).values()],
+                         [("active", ["src/billing/**"])])
+
+    def test_T5f_only_the_renamed_thing_is_swapped(self):
+        self.write("Makefile", "check:\n\ttrue\nunit:\n\ttrue\n")
+        self.commit("make")
+        self.add("--text", "Run `make check` before you check in.", "--why", "lint and tests together")
+        self.add("--text", "Use `make unit`, not `make test`.", "--why", "there is no test target")
+        self.write("Makefile", "checks:\n\ttrue\nunits:\n\ttrue\n")
+        self.hook("PostToolUse", tool_name="Edit", tool_input={"file_path": os.path.join(self.p, "Makefile")})
+        texts = sorted(r["text"] for r in self.rulings())
+        self.assertEqual(texts, ["Run `make checks` before you check in.", "Use `make units`, not `make test`."])
+        guard = [r["guard"] for r in self.rulings() if "units" in r["text"]][0]
+        self.assertEqual((guard["blocks"], guard["alternative"]), ("make test", "make units"))
+        self.assertEqual(guard["pattern"], sense.phrase_pattern("make test"))
+
     def test_T5b_gone_script_without_match_is_flagged(self):
         self.write("package.json", json.dumps({"scripts": {"lint": "eslint"}}))
         self.add("--text", "Check style with `npm run lint`.", "--why", "CI runs it")
@@ -195,6 +322,39 @@ class Scope(Job):
         again = self.hook("PreToolUse", tool_name="Read", tool_input={"file_path": os.path.join(self.p, "src/billing/x.py")})
         self.assertNotIn("integer cents", self.ctx(again))
         self.assertNotIn("integer cents", self.read("CLAUDE.md") if os.path.exists(os.path.join(self.p, "CLAUDE.md")) else "")
+
+    def test_T6c_a_rule_about_everything_is_not_shut_in_the_folder_being_edited(self):
+        self.hook("UserPromptSubmit", prompt="Add a function total_with_vat(amount) to src/billing/tax.py. By the way, "
+                  "Maria from finance decided yesterday that all money amounts are integer cents, never floats, "
+                  "because floats gave us rounding errors on invoices.")
+        told = self.file("--text", "All money amounts must be integer cents, never floats.",
+                         "--why", "Floats gave rounding errors on invoices.", "--who", "Maria (finance) via the user",
+                         "--quote", "all money amounts are integer cents, never floats, because floats gave us "
+                         "rounding errors on invoices", "--paths", "src/billing/**")
+        r = self.rulings()[0]
+        self.assertEqual(r["scope"], {"paths": [], "tasks": [], "tools": []})
+        self.assertEqual(r["who"], "Maria (finance) via the user")
+        self.assertIn(f"{r['id']} is kept for whole project, not only for src/billing/**", told)
+        self.assertIn("integer cents", self.read("CLAUDE.md"))
+        self.assertIn("scope: whole project", self.read("CLAUDE.md"))
+        self.assertFalse(os.path.exists(os.path.join(self.p, ".claude/rules/immune-src-billing.md")))
+
+    def test_T6d_a_scope_they_gave_is_kept(self):
+        self.hook("UserPromptSubmit", prompt="One rule, only for the billing code: in src/billing/ never use print for "
+                  "debugging, use the logging module. Everywhere else print is fine.")
+        told = self.file("--text", "In src/billing/ never use print for debugging; use the logging module instead.",
+                         "--why", "Billing logs go to the audit trail.", "--paths", "src/billing/**", "--quote",
+                         "in src/billing/ never use print for debugging, use the logging module. Everywhere else "
+                         "print is fine.")
+        self.assertNotIn("not only for", told)
+        self.file("--text", "Never print; all output goes through the logging module.", "--why", "audit trail",
+                  "--quote", "only for the payments code: all output goes through logging", "--paths", "src/pay/**")
+        self.file("--text", "All components use tabs.", "--why", "the designers asked", "--paths", "web/**",
+                  "--quote", "in the frontend, all components use tabs")  # their word for web/ is "the frontend"
+        self.file("--text", "Never edit the output files, all of them are rebuilt.", "--why", "edits are lost",
+                  "--paths", "dist/out/**")  # a hands-off rule guards its paths: never widened
+        self.assertEqual(sorted(r["scope"]["paths"][0] for r in self.rulings()),
+                         ["dist/out/**", "src/billing/**", "src/pay/**", "web/**"])
 
     def test_T6b_task_and_tool_scopes(self):
         self.add("--text", "Deploy only from the release branch.", "--why", "main is not tested", "--tasks", "deploy")
