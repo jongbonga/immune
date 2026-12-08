@@ -129,7 +129,7 @@ immune status           counts by status, and where the ledger is
 immune dream            tidy now: expiry, staleness, overrules, duplicates, render
 ```
 
-Claude's own `immune` Bash calls are allowed without a permission prompt, but only when the call runs `immune` alone, with no chaining, pipes or substitution.
+Claude is given the full path of the plugin's `bin/immune` at session start, so filing does not depend on `immune` being on `PATH`. Claude's own calls to it, by that path or as a bare `immune`, are allowed without a permission prompt, but only when the call runs it alone, with no chaining, pipes or substitution. Another program that happens to be called `immune` is not allowed this way.
 
 ## Network and model calls
 

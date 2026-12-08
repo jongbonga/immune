@@ -11,15 +11,17 @@ Stop               ask once to file a pending decision, then dream
 PreCompact, SessionEnd   nothing heavy (SessionEnd is cut off after ~1s, see dream)
 """
 import re
+import shlex
 
 from . import dream, expiry, guard, ledger, render, scope, sense
 from .scrub import env_values, scrub
 
 STANDING = """Immune keeps this project's memory between sessions. Whenever the user states a decision, convention, preference, correction or temporary rule (even in passing), or you learn how this project really works, file it straight away with one Bash call (single quotes; no other command in the same call):
-immune add --text '<the rule, as an instruction>' --why '<the reason they gave, or: not stated>' --who '<who decided: the user, or the person they name, e.g. Maria (finance) via the user; Claude if you worked it out yourself>' --quote '<their exact words; for your own finding, what you saw>' [--paths 'src/billing/**'] [--tasks deploy] [--tools 'git push'] [--expires branch-merged:<branch>|date-passed:YYYY-MM-DD|tag-exists:<tag>|file-deleted:<path>] [--overrules '<id, or words of the line it replaces>']
+{immune} add --text '<the rule, as an instruction>' --why '<the reason they gave, or: not stated>' --who '<who decided: the user, or the person they name, e.g. Maria (finance) via the user; Claude if you worked it out yourself>' --quote '<their exact words; for your own finding, what you saw>' [--paths 'src/billing/**'] [--tasks deploy] [--tools 'git push'] [--expires branch-merged:<branch>|date-passed:YYYY-MM-DD|tag-exists:<tag>|file-deleted:<path>] [--overrules '<id, or words of the line it replaces>']
 Who: credit a person only with what they said. A question or a request is not a decision. What you found out yourself (from the code, a command that failed, a rename) is filed with --who Claude and a quote of what you saw.
 Scope: take it from their words, not from the file you happen to be working on. Scope a rule to folders, tasks or tools only when they limited it ("in src/billing", "when deploying"). If they said all, always or everywhere, or named no place, it is project-wide: leave scope out.
 If it changes an existing instruction (in CLAUDE.md, a rules file or `immune list`), pass --overrules so the old line is replaced, not contradicted. Do not file greetings, small talk or one-off requests. Do not edit CLAUDE.md or .claude/rules yourself to record these: Immune updates them.
+Always call Immune by that full path: a bare `immune` is not always on PATH. Where Immune's other messages say `immune ...`, they mean the same program.
 File before you write your answer. The last message of your turn is your full answer to what they asked, ending with one short line on what you kept. The kept line alone is right only when they asked for nothing else."""
 
 AFTER_FILING = ("Immune: your closing message of this turn must stand alone as the answer to what the user asked. "
@@ -45,7 +47,7 @@ def session_start(project, sid, event):
         state["injected"] = []  # the context that held them is gone
     ledger.save_session(project, sid, state)
     notes = dream.dream(project, sid, adopt_first=True)
-    text = STANDING + ("\n\nImmune changes since last time:\n- " + "\n- ".join(notes) if notes else "")
+    text = STANDING.replace("{immune}", shlex.quote(sense.LAUNCHER)) + ("\n\nImmune changes since last time:\n- " + "\n- ".join(notes) if notes else "")
     return ctx("SessionStart", text)
 
 
@@ -80,7 +82,7 @@ def prompt_submit(project, sid, event):
 def pre_tool(project, sid, event):
     tool, tin = event.get("tool_name"), event.get("tool_input") or {}
     cmd = tin.get("command") or ""
-    if tool == "Bash" and sense.program(cmd) == "immune" and not sense.unsafe_shell(cmd):
+    if tool == "Bash" and sense.ours(sense.program(cmd)) and not sense.unsafe_shell(cmd):
         return ctx("PreToolUse", "", permissionDecision="allow", permissionDecisionReason="Immune's own memory command")
     rulings = ledger.active(project)
     hit = guard.check(project, rulings, tool, tin)
@@ -187,7 +189,7 @@ def post_tool(project, sid, event):
     response = event.get("tool_response")
     output = "\n".join(str(response.get(k) or "") for k in ("stderr", "stdout")) if isinstance(response, dict) \
         else str(response or "")
-    if words[:2] == ["immune", "add"]:
+    if words[1:2] == ["add"] and sense.ours(words[0]):
         state.pop("pending", None)
         ledger.save_session(project, sid, state)
         return ctx("PostToolUse", "\n".join(review(project, sid, state, output) + [AFTER_FILING]))

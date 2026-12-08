@@ -345,7 +345,7 @@ def check_last_message(j, s, ok, expected):
     """-p hands back only the last message. When the session also filed a ruling, that message must still
     be the answer, not only the line about what was kept. Reads s.result on purpose, not s.said."""
     name = "the last message is still the answer after filing"
-    if not any(re.match(r"\s*immune\s+add\b", c) for c in s.commands()):
+    if not any(re.match(r"\s*['\"]?(?:\S*/)?immune['\"]?\s+add\b", c) for c in s.commands()):
         j.add(name, "INCONCLUSIVE", "a session that answers and files a ruling in the same turn",
               "this session filed nothing, so nothing could push the answer out", s)
         return

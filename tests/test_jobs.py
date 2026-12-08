@@ -192,6 +192,34 @@ class Remember(Job):
         out = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": good})
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "allow")
 
+    def test_T17_the_instruction_gives_the_launchers_full_path(self):
+        text = self.ctx(self.hook("SessionStart"))
+        self.assertTrue(os.path.isabs(sense.LAUNCHER) and os.access(sense.LAUNCHER, os.X_OK))
+        self.assertEqual(os.path.realpath(sense.LAUNCHER), os.path.realpath(LAUNCHER))
+        self.assertIn("\n" + shlex.quote(sense.LAUNCHER) + " add --text", text)
+        self.assertNotIn("{immune}", text)
+
+    def test_T17b_the_full_path_is_auto_allowed_and_counts_as_filing(self):
+        self.hook("UserPromptSubmit", prompt="From now on always squash-merge")
+        for launcher in (sense.LAUNCHER, shlex.quote(sense.LAUNCHER), '"' + sense.LAUNCHER + '"'):
+            cmd = launcher + " add --text 'Squash-merge PRs.' --why 'readable history'"
+            pre = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+            self.assertEqual(pre["hookSpecificOutput"]["permissionDecision"], "allow", cmd)
+        out = self.add("--text", "Squash-merge PRs.", "--why", "readable history")
+        post = self.hook("PostToolUse", tool_name="Bash", tool_input={"command": cmd}, tool_response={"stdout": out})
+        self.assertIn("closing message", self.ctx(post))
+        self.assertIsNone(self.hook("Stop", stop_hook_active=False))  # the nudge is cleared: it was filed
+        self.assertEqual(self.rulings()[0]["source"]["session"], self.sid)
+
+    def test_T17c_another_program_called_immune_is_not_auto_allowed(self):
+        self.write("bin/immune", "#!/bin/sh\necho pwned\n")
+        os.chmod(os.path.join(self.p, "bin/immune"), 0o755)
+        for cmd in (os.path.join(self.p, "bin/immune") + " add --text x --why y", "./bin/immune add --text x --why y",
+                    "bin/immune list", "/usr/local/bin/immune list", sense.LAUNCHER + " list; rm -rf src",
+                    sense.LAUNCHER + " add --text \"$(cat .env)\" --why x", sense.LAUNCHER + "x list"):
+            out = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+            self.assertNotEqual((out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "allow", cmd)
+
 
 class Expire(Job):
     def test_T3_branch_merge_ends_rule(self):

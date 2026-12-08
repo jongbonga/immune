@@ -10,7 +10,7 @@ PostToolUse event (spike), so violations are counted here.
 """
 import re
 
-from . import scope
+from . import scope, sense
 
 
 def matches(guard, project, tool_name, tool_input):
@@ -19,7 +19,7 @@ def matches(guard, project, tool_name, tool_input):
     if guard.get("paths"):
         return any(scope.path_matches(p, guard["paths"]) for p in scope.tool_paths(project, tool_input))
     command = tool_input.get("command") or ""
-    if not guard.get("pattern") or command.lstrip().startswith("immune "):
+    if not guard.get("pattern") or sense.ours(sense.program(command)):
         return False
     try:
         return bool(re.search(guard["pattern"], command))

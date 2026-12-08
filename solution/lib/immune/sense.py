@@ -17,8 +17,22 @@ rule to the folder it happens to be working in ("all money amounts are integer c
 editing src/billing/tax.py, filed for src/billing/** only). unsaid() and unnamed_paths() compare a
 filing with the words it came from, so hooks.review can put both right.
 """
+import os
 import re
 import shlex
+
+# bin/immune of this plugin. Claude is given this full path: a bare `immune` works only when Claude Code has
+# put the plugin's bin/ on PATH, and one live session started without it ("command not found: immune").
+LAUNCHER = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "bin", "immune")
+
+
+def ours(word):
+    """True if a command word is Immune's own launcher: a bare `immune`, or the full path of this plugin's
+    bin/immune. Any other path that merely ends in /immune (a script in the project, say) is not."""
+    if word == "immune":
+        return True
+    return os.path.isabs(word or "") and os.path.basename(word) == "immune" and \
+        os.path.realpath(word) == os.path.realpath(LAUNCHER)
 
 STRONG = re.compile(
     r"\b(from now on|going forward|from today|always|never|we (?:decided|agreed|use|prefer|switched|moved)|"
@@ -289,7 +303,8 @@ def is_env_failure(code, sig):
 
 def fixes(failed, worked):
     """Does `worked` look like the fix for `failed` (same job, different command)?"""
-    if failed.strip() == worked.strip() or program(worked) in PROBES or program(failed) in PROBES:
+    if failed.strip() == worked.strip() or program(worked) in PROBES or program(failed) in PROBES or \
+            ours(program(worked)) or ours(program(failed)):
         return False
     return bool(key_words(failed) & key_words(worked)) or (
         program(failed) == program(worked) and key_words(failed) != key_words(worked))
