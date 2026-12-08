@@ -10,6 +10,8 @@ Overrule (newest wins, the old one is marked overruled):
   user filed), so a stale line adopted from CLAUDE.md is replaced in place instead of staying next to it;
 - or the new one is a choice "use X, not Y" and the old one says to use Y (same or wider scope).
 Merge: near-duplicates with the same scope keep the oldest (its who/when stand); the others retire.
+A lesson Immune learned from a failure and its fix, filed again by Claude in its own words ("to validate, run
+`pnpm validate:data`, there is no `pnpm validate`"), is one rule too: the lesson stays, with its reason and guard.
 """
 import difflib
 import re
@@ -50,6 +52,17 @@ def duplicate(a, b):
     return len(wx & wy) / max(1, len(wx | wy)) >= 0.8 or difflib.SequenceMatcher(None, x, y).ratio() >= 0.9
 
 
+def relearned(lesson, new):
+    """`new` is Claude writing down again what Immune already learned as `lesson`: it names both the command
+    that works and the one that fails. Something a person said is never folded away like this."""
+    if lesson.get("kind") != "antibody" or new.get("kind") == "antibody" or \
+            not re.match(r"\s*claude\b", new.get("who") or "", re.I):
+        return False
+    ticks = lambda r: {re.sub(r"\s+", " ", t.strip().lower()) for t in re.findall(r"`([^`]+)`", r["text"])}
+    pair = ticks(lesson)
+    return len(pair) == 2 and pair <= ticks(new)
+
+
 def consolidate(project):
     rulings = [r for r in ledger.load(project).values() if r["status"] == "active"]
     rulings.sort(key=lambda r: r["when"])  # stable: ledger order breaks ties
@@ -58,7 +71,7 @@ def consolidate(project):
         for new in rulings[i + 1:]:
             if old["id"] in done or new["id"] in done:
                 continue
-            if duplicate(old, new) and old["id"] not in (new.get("overrules") or []):
+            if (duplicate(old, new) or relearned(old, new)) and old["id"] not in (new.get("overrules") or []):
                 snaps.append(dict(new, status="retired", merged=True, overruled_by=old["id"]))
                 snaps.append(dict(old, hits=old.get("hits", 0) + new.get("hits", 0) + 1))
                 done.add(new["id"])

@@ -122,6 +122,7 @@ def lesson(project, sid, failed, worked):
                    scope_, kind="antibody", anchors=expiry.live_anchors(project, text), guard=guard_)
     ledger.append(project, r)
     ledger.add_event(project, {"kind": "fixed", "session": sid, "n": failed["n"], "by": good, "ruling": r["id"]})
+    return r
 
 
 def review(project, sid, state, output):
@@ -206,9 +207,12 @@ def post_tool(project, sid, event):
     for e in reversed(evs):
         if (e.get("kind") == "fail" and e.get("session") == sid and e.get("env") and e["n"] not in fixed
                 and state["bash_n"] - e["n"] <= 3 and sense.fixes(e["cmd"], cmd)):
-            lesson(project, sid, e, cmd)
+            r = lesson(project, sid, e, cmd)
             dream.dream(project, sid)
-            return None
+            r = ledger.load(project).get(r["id"]) or r
+            kept = r.get("overruled_by") or r["id"]  # an older, identical lesson may have taken it in
+            return ctx("PostToolUse", f"Immune: learned from that failure and kept it as {kept}: {r['text']} "
+                                      f"(why: {r['why']}). It is filed: do not file it again with `immune add`.")
     if sense.program(cmd) in TREE_COMMANDS:
         dream.dream(project, sid)
     return None

@@ -461,6 +461,38 @@ class Learn(Job):
         r = self.rulings()[0]
         self.assertEqual(r["kind"], "antibody")
 
+    def learn_validate(self):
+        self.fail("pnpm validate", 'Exit code 254\n ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command "validate" not found\n\n'
+                                   'Did you mean "pnpm validate:data"?')
+        return self.ctx(self.bash("pnpm validate:data"))
+
+    def test_T7i_claude_filing_the_lesson_again_makes_one_rule(self):
+        told = self.learn_validate()
+        lesson = self.rulings()[0]
+        self.assertIn(lesson["id"], told)
+        self.assertIn("do not file it again", told)
+        out = self.add("--text", "To validate question data, run `pnpm validate:data` (there is no `pnpm validate` script).",
+                       "--why", "not stated", "--who", "Claude", "--tasks", "validate",
+                       "--quote", 'pnpm validate failed: Command "validate" not found')
+        self.assertIn(f"already kept as {lesson['id']}", out)
+        live = self.rulings()
+        self.assertEqual([(r["id"], r["kind"]) for r in live], [(lesson["id"], "antibody")])
+        self.assertTrue(live[0]["guard"] and "Did you mean" in live[0]["why"])
+        self.assertEqual(self.read("CLAUDE.md").count("`pnpm validate:data`"), 1)
+
+    def test_T7j_filed_as_the_users_then_credited_to_claude_is_still_one_rule(self):
+        self.hook("UserPromptSubmit", prompt="Check the question data and tell me the result.")
+        self.learn_validate()
+        self.file("--text", "Run `pnpm validate:data` to check the data, not `pnpm validate`.", "--why", "not stated",
+                  "--who", "the user", "--quote", "Check the question data")
+        self.assertEqual([r["kind"] for r in self.rulings()], ["antibody"])
+
+    def test_T7k_what_a_person_said_about_the_same_commands_is_kept(self):
+        self.learn_validate()
+        self.add("--text", "Before a release run `pnpm validate:data`, never `pnpm validate`.", "--why", "QA signs off on it",
+                 "--who", "Maria (QA) via the user", "--tasks", "release")
+        self.assertEqual(sorted(r["kind"] for r in self.rulings()), ["antibody", "rule"])
+
     def test_T7c_lesson_never_blocks_its_own_fix(self):
         self.fail("npm test", "Exit code 1\nnpm error Missing script: \"test\"")
         self.bash("cd api && npm test")
