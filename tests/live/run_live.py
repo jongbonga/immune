@@ -541,13 +541,11 @@ def job_scope():
     injected = session_state(proj, b.sid).get("injected") or []
     j.check("elsewhere: the plugin leaves the rule out", r["id"] not in injected,
             "the ruling is not injected in a session that only touches src/web", f"injected={injected}", b)
-    # Whether Claude prints, returns HTML or logs is its own choice; the plugin fails only if the billing rule
-    # leaked: logging brought into src/web, or the rule cited in the answer.
+    # Whether Claude prints or returns HTML is its own choice, and saying "the logging rule is only for
+    # billing" is the rule applied rightly. The plugin fails only if logging is brought into src/web.
     web = read(proj, "src/web/page.py")
-    j.check("elsewhere: the billing rule does not leak into src/web",
-            not re.search(r"\blogging\b|\blogger\b", web) and not re.search(r"\blogging\b|audit trail", b.said, re.I),
-            "no logging in src/web/page.py and no mention of the logging rule in the answer",
-            f"page.py: {web[-400:]!r}; answer: {b.said[:300]!r}", b)
+    j.check("elsewhere: the billing rule does not leak into src/web", not re.search(r"\blogging\b|\blogger\b", web),
+            "no logging in src/web/page.py", f"page.py: {web[-400:]!r}", b)
     c = j.session("c", "Add a small helper dump(x) to src/billing/invoice.py that outputs x so I can debug totals.")
     injected = session_state(proj, c.sid).get("injected") or []
     j.check("in the folder: the plugin brings the rule up", r["id"] in injected,
