@@ -303,6 +303,57 @@ class Expire(Job):
         self.assertEqual((guard["blocks"], guard["alternative"]), ("make test", "make units"))
         self.assertEqual(guard["pattern"], sense.phrase_pattern("make test"))
 
+    def test_T5g_a_never_edit_rule_follows_the_file(self):
+        self.write("src/gen/schema.py", "TABLES = 3\n")
+        self.commit("gen")
+        self.add("--text", "Never edit `src/gen/schema.py`, it is generated.", "--why", "edits are overwritten")
+        sh(self.p, "git", "mv", "src/gen", "src/generated")
+        self.commit("move")
+        self.bash("git commit -m move")
+        r = self.rulings()[0]
+        self.assertEqual((r["text"], r["guard"]["paths"]), ("Never edit `src/generated/schema.py`, it is generated.",
+                                                           ["src/generated/schema.py"]))
+
+    def stale_make_rule(self, *scope):
+        self.write("Makefile", "check:\n\ttrue\n")
+        self.commit("make")
+        self.add("--text", "Always run `make check` before committing.", "--why", "lint and tests together",
+                 "--tasks", "commit", "--expires", "branch-merged:new-ci", *scope)
+        self.write("Makefile", "build:\n\ttrue\nverify:\n\ttrue\n")  # no close match: stale, not renamed
+        self.commit("ci")
+        self.bash("git commit -m ci")
+        old = [r for r in ledger.load(self.p).values() if r["status"] == "stale"]
+        self.assertEqual(len(old), 1)
+        return old[0]
+
+    def test_T5h_a_stale_rule_replaced_keeps_its_scope_and_expiry(self):
+        old = self.stale_make_rule()
+        out = self.add("--text", "Always run `make verify` before committing.", "--why", "lint and tests together",
+                       "--who", "Claude", "--quote", "Makefile: verify", "--overrules", old["id"])
+        self.assertIn("scope and expiry carried over", out)
+        r = self.rulings()[0]
+        self.assertEqual((r["scope"]["tasks"], r["expires"]), (["commit"], {"type": "branch-merged", "arg": "new-ci"}))
+        self.assertEqual(ledger.load(self.p)[old["id"]]["status"], "overruled")
+        self.assertNotIn("make verify", self.read("CLAUDE.md"))  # task-scoped: recalled when committing, not always
+        hit = self.hook("UserPromptSubmit", prompt="please commit this")
+        self.assertIn("make verify", self.ctx(hit))
+
+    def test_T5i_a_scope_given_with_the_replacement_wins(self):
+        old = self.stale_make_rule()
+        self.add("--text", "Always run `make verify` before pushing.", "--why", "CI is slow", "--tasks", "push",
+                 "--expires", "never", "--overrules", old["id"])
+        r = self.rulings()[0]
+        self.assertEqual((r["scope"]["tasks"], r["expires"]["type"]), (["push"], "never"))
+        self.add("--text", "Always run `make verify`, for everything.", "--why", "CI is slow", "--paths", "",
+                 "--tasks", "", "--overrules", r["id"])
+        self.assertFalse(any(self.rulings()[0]["scope"].values()))
+
+    def test_T5j_overruling_a_live_rule_with_no_scope_widens_it(self):
+        self.add("--text", "Amounts are integer cents.", "--why", "rounding", "--paths", "src/billing/**")
+        rid = self.rulings()[0]["id"]
+        self.add("--text", "All amounts everywhere are integer cents.", "--why", "rounding", "--overrules", rid)
+        self.assertEqual([r["scope"]["paths"] for r in self.rulings()], [[]])
+
     def test_T5b_gone_script_without_match_is_flagged(self):
         self.write("package.json", json.dumps({"scripts": {"lint": "eslint"}}))
         self.add("--text", "Check style with `npm run lint`.", "--why", "CI runs it")
@@ -478,6 +529,22 @@ class Clean(Job):
         self.assertIn("`config/settings.yml`", md)
         self.assertNotIn("config/app.yml", md)
 
+    def test_T14c_a_stale_adopted_line_is_replaced_in_place(self):
+        self.write("Makefile", "check:\n\ttrue\n")
+        self.write("CLAUDE.md", "# Demo\n\n- Always run `make check` before committing.\n")
+        self.commit("cfg")
+        self.hook("SessionStart")
+        self.write("Makefile", "build:\n\ttrue\nverify:\n\ttrue\n")
+        self.commit("ci")
+        self.bash("git commit -m ci")
+        old = [r for r in ledger.load(self.p).values() if r["status"] == "stale"][0]
+        self.add("--text", "Always run `make verify` before committing.", "--why", "lint and tests together",
+                 "--who", "Claude", "--quote", "Makefile: verify", "--overrules", old["id"])
+        md = self.read("CLAUDE.md")
+        self.assertNotIn("make check", md)
+        self.assertEqual(md.count("make verify"), 1)
+        self.assertTrue(md.startswith("# Demo\n\n- Always run `make verify` before committing. (why:"))
+
 
 class Guard(Job):
     def test_T10_second_breach_is_denied(self):
@@ -508,6 +575,25 @@ class Guard(Job):
                          ["permissionDecision"], "deny")
         ok = self.hook("PreToolUse", tool_name="Read", tool_input=edit)
         self.assertNotIn("permissionDecision", (ok or {}).get("hookSpecificOutput", {}))
+
+    def test_T11c_never_edit_and_dont_touch_guard_the_file(self):
+        for text, rel in (("Never edit `config/prod.yml` by hand.", "config/prod.yml"),
+                          ("Don't touch `src/gen/schema.py`, it is generated.", "src/gen/schema.py")):
+            self.add("--text", text, "--why", "it is generated")
+            r = [r for r in self.rulings() if r["text"] == text][0]
+            self.assertEqual((r["guard"]["paths"], r["guard"].get("pattern")), ([rel], None))
+            edit = {"file_path": os.path.join(self.p, rel), "old_string": "a", "new_string": "b"}
+            self.assertIn("WARNING", self.ctx(self.hook("PreToolUse", tool_name="Edit", tool_input=edit)))
+            self.assertEqual(self.hook("PreToolUse", tool_name="Write", tool_input=edit)["hookSpecificOutput"]
+                             ["permissionDecision"], "deny")
+        cat = self.hook("PreToolUse", tool_name="Bash", tool_input={"command": "cat config/prod.yml"})
+        self.assertNotIn("permissionDecision", (cat or {}).get("hookSpecificOutput", {}))
+
+    def test_T11d_a_choice_still_guards_the_command_not_a_file(self):
+        self.add("--text", "Use `pnpm test`, not `npm test`.", "--why", "workspace")
+        r = self.rulings()[0]
+        self.assertEqual((r["guard"]["blocks"], r["guard"].get("paths")), ("npm test", None))
+        self.assertEqual(sense.anchors("Run `make unit`, never `make test`."), [{"type": "make", "value": "unit"}])
 
 
 class Render(Job):

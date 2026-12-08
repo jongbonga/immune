@@ -193,7 +193,8 @@ def check(project, rulings):
             notes.append(f"{r['id']} looks stale, " + ", ".join(f"`{o}`" for _, o, _ in gone) +
                          f" no longer exists: {r['text']}. Ask the user what replaces it, then file it with "
                          f"`immune add ... --overrules {r['id']}`. If the code itself shows what replaced it, "
-                         f"file that the same way with --who Claude, keeping the rule's reason.")
+                         f"file that the same way with --who Claude, keeping the rule's reason. Its scope and expiry carry over "
+                         f"unless you give new ones.")
             continue
         moves = list(gone)
         if r.get("origin") != "adopted":  # an adopted line's scope is its own file's frontmatter, not ours to move

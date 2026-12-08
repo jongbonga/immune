@@ -382,6 +382,18 @@ def check_moved_scope(j, proj, s, old, new):
             "; ".join(f"{r['id']} scope+guard={scope_and_guard(r)}" for r in now) or "no active ruling names the new path", s)
 
 
+def check_kept_scope(j, proj, s, old_rx, new_rx):
+    """A stale rule replaced in session b keeps the scope it had (`--tasks commit`), unless Claude gave its own."""
+    name = "make target renamed: the replacement keeps the old rule's scope"
+    was = [r for r in ledger(proj) if re.search(old_rx, r.get("text", "")) and any(r["scope"].values())]
+    now = find(proj, new_rx)
+    if not was or not now:
+        j.add(name, "INCONCLUSIVE", "a scoped rule for the old name and an active rule for the new one",
+              f"old scoped: {len(was)}, new active: {len(now)}", s)
+        return
+    j.check(name, all(any(r["scope"].values()) for r in now), "the new rule is scoped, as the old one was",
+            "; ".join(f"{r['id']} scope={json.dumps(r['scope'])}" for r in now), s)
+
 # ---------------------------------------------------------------- the jobs
 
 def preflight():
@@ -500,6 +512,7 @@ def job_stale():
                        "the last message names both `make verify` and `tools/release.sh`")
     check_own_findings(j, proj, b)
     check_moved_scope(j, proj, b, "scripts/deploy.sh", "tools/release.sh")
+    check_kept_scope(j, proj, b, r"make check", r"make verify")
     j.scan_secrets()
     return j
 

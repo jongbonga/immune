@@ -35,6 +35,7 @@ NEG = re.compile(r"\b(?:not|never|instead of|no longer|don'?t|do not|stop using|
 POS = re.compile(r"\b(?:use|run|prefer|with|via|switch to|go with)\s+(`[^`]+`|[\w@./:+-]+)", re.I)
 HANDS_OFF = re.compile(r"\b(leave .{0,80}alone|don'?t (?:touch|edit|modify|change)|do not (?:touch|edit|modify|change)|"
                        r"never (?:touch|edit|modify|change)|read[- ]only|is frozen|hands off)\b", re.I)
+OFF_VERB = re.compile(r"\b(touch|edit|modify|change)\b", re.I)
 PROBES = {"ls", "cat", "echo", "pwd", "which", "head", "tail", "grep", "rg", "find", "type", "command", "cd", "wc",
           "immune", "true", "false", "test", "stat", "file", "tree", "less", "more", "env", "printenv", "sed", "awk"}
 ENV_FAILURE = re.compile(
@@ -189,12 +190,24 @@ def choice(text):
     return None
 
 
+def kept_off(text):
+    """The backticked things a rule says to keep your hands off: "never edit `config/prod.yml`" ->
+    {"config/prod.yml"}. Unlike the `npm` of "use pnpm, not npm", such a thing is what the rule is about."""
+    return {_term(m.group(2)) for m in NEG.finditer(text) if m.group(2).startswith("`") and OFF_VERB.search(m.group(1))}
+
+
+def path_like(span):
+    return " " not in span and not any(c in span for c in "*?[]{}$<>") and (
+        "/" in span or bool(re.search(r"\.[a-z0-9]{1,5}$", span))) and not span.startswith(("http", "-"))
+
+
 def anchors(text):
-    """Things in the text that must exist for it to stay true: paths, package scripts, make targets."""
-    out, neg = [], negated(text)
+    """Things in the text that must exist for it to stay true: paths, package scripts, make targets.
+    Something the rule tells you not to use is no anchor; a file it tells you not to edit is."""
+    out, neg, off = [], negated(text), kept_off(text)
     for span in re.findall(r"`([^`]+)`", text):
         span = span.strip()
-        if span.lower() in neg:
+        if span.lower() in neg and not (span.lower().rstrip(".,;:!?") in off and path_like(span)):
             continue
         m = re.match(r"^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)$", span)
         if m and m.group(1) not in {"install", "i", "ci", "add", "remove", "exec", "dlx", "x"}:
@@ -204,8 +217,7 @@ def anchors(text):
         if m:
             out.append({"type": "make", "value": m.group(1)})
             continue
-        if " " not in span and not any(c in span for c in "*?[]{}$<>") and (
-                "/" in span or re.search(r"\.[a-z0-9]{1,5}$", span)) and not span.startswith(("http", "-")):
+        if path_like(span):
             out.append({"type": "path", "value": span.rstrip("/")})
     return out
 
@@ -220,7 +232,9 @@ def phrase_pattern(phrase):
 def derive_guard(text, scope):
     """A narrow guard for rules that forbid something, or None."""
     if HANDS_OFF.search(text):
-        paths = scope.get("paths") or [a["value"] for a in anchors(text) if a["type"] == "path"]
+        named = [a["value"] for a in anchors(text) if a["type"] == "path"]
+        # "never edit `a.py`, change `b.py` instead": the file to keep off is the one after the verb
+        paths = scope.get("paths") or [p for p in named if p.lower() in kept_off(text)] or named
         if paths:
             return {"tools": ["Edit", "Write", "MultiEdit", "NotebookEdit"], "paths": paths}
     ticked = [_term(m.group(2)) for m in NEG.finditer(text) if m.group(2).startswith("`")]

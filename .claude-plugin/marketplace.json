@@ -3,6 +3,7 @@
   "owner": {
     "name": "jongbonga"
   },
+  "description": "Immune: a project memory for Claude Code. Keeps what was agreed and why, applies it only where it belongs, ends it when its time is up, and blocks a rule that keeps being broken.",
   "plugins": [
     {
       "name": "immune",

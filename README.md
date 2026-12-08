@@ -1,116 +1,180 @@
-# Never say it twice – build a Claude Code plugin that gives Claude a project memory
+# Immune: a project memory for Claude Code
 
-Everything you need to build and submit: the spec, the folder your plugin goes in and one command to run it. Questions go to the [#hackathon-2026](https://proxify.slack.com/archives/C0CM2646JDD) channel in the network Slack.
+Immune is a Claude Code plugin that remembers what was agreed in a project and why, and brings it back at the moment it matters. It ends rules whose time is up, follows code that moved, learns from commands that failed, and blocks a rule that keeps being broken.
 
-## The problem
+The name: a project builds up an immune system. It remembers what hurt it once and reacts faster the next time.
 
-Every Claude Code session starts from zero. You agree something in passing, explain why a habit exists, say "leave that page alone until the redesign is merged", and the next session knows none of it. Pasting every remark into `CLAUDE.md` doesn't fix it: one-day remarks become permanent orders, lines go stale when the code moves, and a rule sits in a file Claude never opens at the moment it matters.
+## Install
 
-Build a plugin that learns a project while you work, notices when something stops being true, and brings back the right thing at the moment it matters.
+You need Claude Code, git, and Python 3.9 or newer on `PATH`. Immune uses only the Python standard library, so there is nothing to `pip install`.
 
-## In this repo
+In Claude Code:
 
-```
-solution/          your plugin: build everything here
-.claude-plugin/    lets anyone install your plugin from this repo (points at solution/)
-try-plugin         tries your plugin on another project, with nothing of your own setup
-check              checks the repo before you hand it in
-README.md          this spec
-CLAUDE.md          tells your Claude to keep your work log
-.worklog/          your work log: Claude adds a short entry after each reply (a hidden folder: ls -a)
+```text
+/plugin marketplace add jongbonga/immune
+/plugin install immune@immune
 ```
 
-`solution/` holds only a plugin manifest (`.claude-plugin/plugin.json`). How you structure your plugin inside it is up to you. `.claude-plugin/marketplace.json` at the top lets anyone install your plugin from your repo in one step: change the owner name in it, and rename the plugin in both files if you like.
+Or from a terminal: `claude plugin marketplace add jongbonga/immune`, then `claude plugin install immune@immune` (add `--scope project` to install it for one project only).
 
-Clone this repo to start. Your first commit comes after kick-off.
+Restart Claude Code in your project. Immune starts working at the next session start; there is nothing to set up.
 
-## Build it, then try it
-
-You use Claude two ways in this challenge:
-
-| | Build your plugin | Try your plugin |
-|---|---|---|
-| Command | `claude`, in this repo | `./try-plugin ~/some-project` |
-| Claude has | your own setup, as you normally work | only your plugin, nothing of yours |
-
-**Build** with Claude the way you always do: start `claude` from the top of this repo. `CLAUDE.md` has it keep your work log in `.worklog/`.
-
-**Try** your plugin on a project the way someone who installs it would: on any project of your own, or a public repo you clone.
+To try it from a clone of this repo without installing it:
 
 ```bash
-./try-plugin ~/some-project              # Claude in that project, with only your plugin
-./try-plugin ~/some-project --resume     # any claude option works after the folder
+./try-plugin ~/some-project          # Claude in that project with only this plugin loaded
+claude --plugin-dir /path/to/immune/solution   # or with your own setup as well
 ```
 
-`try-plugin` loads your plugin and the project's own `CLAUDE.md` and settings, and leaves out your own `CLAUDE.md`, settings, hooks, plugins, skills, MCP servers, claude.ai connectors and Claude's auto memory. That's how we run your plugin in the final round. Your own setup can make a plugin look better than it is: a rule already in your personal `CLAUDE.md` passes without your plugin doing anything. Restart it after you change your plugin.
+If Python is missing, the hooks do nothing and Claude Code shows one warning at session start. A hook that fails for any other reason logs the error to `.immune/errors.log` and lets the session go on. Immune never blocks a session by accident.
 
-`try-plugin` is a helper, not a rule: one example of how to try your plugin. Run it any other way you like; the comments at the top of the file show the command by hand and a few other ways.
+## What it does
 
-Before you hand in, run `./check`.
+When a session starts, Immune tells Claude to file every decision, convention, correction or temporary rule the moment it hears it, with one call:
 
-You need macOS or Linux, git, and Claude Code signed in with your own login. Building and trying your plugin uses your own Claude usage, plus any model calls your plugin makes.
+```bash
+immune add --text 'Store money as integer cents.' --why 'float rounding broke invoices' \
+  --who 'the user' --quote 'we keep money in cents, floats broke invoices' [--paths 'src/billing/**'] \
+  [--tasks deploy] [--tools 'git push'] [--expires branch-merged:redesign] [--overrules <id>]
+```
 
-## Helpful guides
+Each kept rule is a **ruling**: the instruction, why, who said it, when, their exact words, where it applies, when it ends, and a guard if it can be enforced. Hooks then do the six jobs.
 
-Building a Claude Code plugin:
-- [Plugins overview](https://code.claude.com/docs/en/plugins/overview): what a plugin is and what it can hold (hooks, skills, agents, commands, MCP servers).
-- [Plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference): every field of `plugin.json`.
-- [Hooks guide](https://code.claude.com/docs/en/hooks-guide) and [hooks reference](https://code.claude.com/docs/en/hooks): every hook event, what it receives and what it can answer.
-- [Memory](https://code.claude.com/docs/en/memory): how Claude Code finds and loads `CLAUDE.md` files and rules, and when.
+### 1. Remember what was agreed, and why
 
-From Proxify's [Agentic Engineering](https://agentic.proxify.io) guide:
-- [Make It Yours](https://agentic.proxify.io/setup/make-it-yours): set up a plugin workspace of your own, and what belongs in it.
-- [Writing CLAUDE.md](https://agentic.proxify.io/setup/claude-md): what makes an instruction file work, and what makes it worse than none.
-- [Context Distribution](https://agentic.proxify.io/patterns/distribution): how knowledge reaches an agent at the right time, through `CLAUDE.md`, skills and agents.
-- [Hooks Playbook](https://agentic.proxify.io/setup/hooks-playbook): patterns for combining hooks, and when to block rather than remind.
-- [Secrets & Sandboxing](https://agentic.proxify.io/setup/secrets-safety): which settings actually keep a secret away from the model.
+- Claude files the decision with who, when, why and the quoted words. Rulings that apply everywhere go into a marked block in `CLAUDE.md`, so every later session starts with them.
+- **Safety net:** if a message reads like a decision ("from now on", "we agreed", "never", "leave … alone") and nothing was filed by the end of the turn, the Stop hook asks Claude once to file it. Then Claude gives its answer again, so the final message is still the answer.
+- **Who said it:** Immune keeps the user's own messages for the session, scrubbed. If a rule filed as "the user" names something the user never wrote, it is credited to Claude as its own finding. A user who only asked "what do I run before committing?" did not decide `make verify`.
+- Lines already in `CLAUDE.md` and `.claude/rules/*.md` are adopted as rulings too, so they can expire, go stale and be replaced like the rest.
 
-## The six jobs
+### 2. Know when a rule stops applying
 
-Your plugin is scored on these six jobs. How it does them is your design: hooks, prompts, skills, agents, commands and model calls are all allowed, in any mix.
+- **Expiry:** `--expires` takes `branch-merged:<branch>`, `date-passed:YYYY-MM-DD`, `tag-exists:<tag>` or `file-deleted:<path>`. The condition is checked with git and the file system at session start, at the end of each turn, and after git commands or edits to `package.json` or a Makefile. A rule whose condition is met is retired from the instruction files.
+- **Moved code:** every path, `make` target and package script a rule names in backticks is an anchor. When an anchor disappears:
+  - if git shows the rename (or a close match exists), the rule is replaced with the new name in its text, scope and guard;
+  - if not, the rule is marked stale and taken out of Immune's own block and rules files, and Claude is asked what replaced it. A stale line in your own `CLAUDE.md` stays until its replacement is filed, then is replaced on the same line.
 
-| Job | It must |
-|---|---|
-| Remember what was agreed, and why | Keep a decision made in passing, with who said it, when and the reason behind it, and bring it back in a later session. |
-| Know when a rule stops applying | End a rule when its condition is met, and notice when an instruction has gone stale because the code moved. |
-| Apply a rule only where it belongs | Bring a rule up in the folder, task or moment it's meant for, and leave it out everywhere else. |
-| Learn from what went wrong | When something fails, remember how the project really works so the next session doesn't fail the same way. |
-| Keep the instructions clean | Replace an outdated line instead of adding one that contradicts it. Keep the files short, with no duplicates. |
-| Stop a rule being broken again | When a written rule keeps getting broken, block the action rather than repeat the reminder. |
+  A replacement keeps the old rule's scope and expiry unless new ones are given.
 
-In the final round we play your plugin through moments like these on a project you haven't seen, on our account.
+### 3. Apply a rule only where it belongs
 
-**Never keep a secret.** If anything your plugin keeps between sessions holds a secret (an `.env` value, a key, a token), that try scores 0.
+| Scope | How it reaches Claude |
+| --- | --- |
+| Whole project | The marked block in `CLAUDE.md`. |
+| Folders (`--paths`) | `.claude/rules/immune-<folder>.md` with `paths:` frontmatter, which Claude Code loads only when it works on a matching file. Also injected by the PreToolUse hook. |
+| Tasks (`--tasks deploy`) | Injected when the user's message is about that task. These rules are in no file. |
+| Tools (`--tools 'git push'`) | Injected just before a matching tool call. These rules are in no file. |
 
-## Extensions
+Each rule is injected at most once per session. The scope comes from what the user said, not from the file Claude has open: a rule about "all money amounts" filed for `src/billing/**` alone gets that folder scope dropped.
 
-Done with the six jobs? Go further with features of your own, and show each one in your video. Extensions don't add points, but if two shortlisted entries are tied, the one with more extensions wins. Some ideas:
+### 4. Learn from what went wrong
 
-- Turn a command that keeps failing into an instruction, not only what the person types.
-- Retire instructions that never matter.
-- Replay a corrected moment with and without an instruction, and keep it only if the outcome changes.
-- Back an instruction with a check, such as a test or a lint rule, where one fits.
+- A Bash command that fails because of the environment (command not found, no such script or target, missing module), followed within a few calls by a command that does the same job and works, becomes a lesson: "Use `pnpm test:unit`, not `npm test`."
+- A failure hidden by plumbing still counts, for example `make test 2>&1 | head` or `cmd; echo $?`.
+- Real test failures are not lessons, and the fixing command is never blocked by its own lesson.
 
-## Submission checklist
+### 5. Keep the instructions clean
 
-| Item | What we need |
-|---|---|
-| Repository | This repo with your plugin in `solution/`, pushed to your own public repo. Anyone can install your plugin from it with `/plugin install <name> --marketplace <owner>/<repo>`. |
-| README | Replaces this file: what your plugin does, how to install it, and what it writes where. |
-| Demo video | Up to 3 minutes, screen recording only, on a project of your own. Show something being caught, what your plugin kept and where it went. Host it anywhere (YouTube, Vimeo, Loom) and send the link. |
-| Work log | `.worklog/`, kept by your Claude as you work. `CLAUDE.md` sets it up; you don't write it by hand. Keep the Work log section of `CLAUDE.md` as it came. |
-| Git history | Keep it as it is: don't squash, rebase or force-push. |
+- **Overrule, don't add:** a new ruling replaces the one it contradicts, by `--overrules`, by the same topic, or by a choice ("use pnpm, not npm" replaces "use npm"). It is never added next to it.
+- An adopted line in `CLAUDE.md` or a rules file is replaced **in place**, on the same line. Near-duplicates are merged into the oldest one, and exact duplicate lines in those files are removed.
+- The `CLAUDE.md` block is capped at 40 lines; anything past that is in `.immune/CASEBOOK.md`.
+- Rendering is stable: running it twice changes nothing.
 
-We score your repo's main branch as it stands at the submission deadline.
+### 6. Stop a rule being broken again
 
-Run `./check` and fix every FAIL before you submit. Submit your entry in the hackathons app.
+Rules that forbid something get a narrow guard, checked in the PreToolUse hook:
 
-## Rules reminder
+- **Commands:** "Use pnpm, not npm" blocks `npm` only where it stands as a command. `pnpm`, `npx` and `grep npm package.json` still run.
+- **Files:** "Leave `src/legacy/` alone", "Never edit `config/prod.yml`" and "Don't touch `schema.py`" guard the edit tools (Edit, Write, MultiEdit, NotebookEdit) on those paths.
 
-- Solo.
-- Claude Code only: we run your plugin in Claude Code, on our account.
-- No client code or client data in your repo, your video or your examples.
-- Plain code: no obfuscation, and explain any network call in your README. We read every entry before we run it.
-- Your plugin may edit `CLAUDE.md`. In the final round, the person accepts every change your plugin proposes.
-- Your first commit comes after kick-off. Public templates and libraries are fine; your own earlier code isn't, unless it's a public plugin or skill you wrote that other people already use.
-- Deadline: Wed 9 Dec, 09:00 CET. Results come on Mon 14 Dec, 12:00 CET.
+The first breach is allowed with a warning. From the second, the call is denied, and the denial gives the rule's id, who, why and what to do instead. If the user wants an exception, Claude files it with `--overrules`.
+
+### Never keep a secret
+
+Every string Immune writes passes through one scrubber first. It removes:
+
+- values from the project's `.env*` files (`.env.example` and the like are skipped);
+- private keys;
+- known key shapes (AWS, GitHub, Stripe, Anthropic, OpenAI, npm, Slack, Google, JWT);
+- passwords in URLs and bearer tokens;
+- `SECRET=…`-style assignments;
+- high-entropy tokens.
+
+Each becomes `<secret:NAME>`, and the original value is never stored. Your home folder is written as `~`.
+
+## What it writes, and where
+
+All in the project, nothing outside it.
+
+| Path | What | Who it's for |
+| --- | --- | --- |
+| `.immune/ledger.jsonl` | Every ruling, append-only. Each change adds a new full snapshot, and the last one wins. | Immune |
+| `.immune/CASEBOOK.md` | One paragraph per ruling, whatever its status: who, when, why, the quote, scope, hits, violations, what replaced it. | People |
+| `.immune/sessions/<session>.json` | Per-session state: the user's messages in that session (scrubbed, at most 24,000 characters), what was injected, a pending decision. | Immune |
+| `.immune/events.jsonl` | The last 200 Bash failures and their fixes (scrubbed). | Immune |
+| `.immune/errors.log` | Hook errors (scrubbed), if any. | Debugging |
+| `.immune/ledger.lock` | Lock file for concurrent hooks. | Immune |
+| `CLAUDE.md` | A block between `<!-- immune:start -->` and `<!-- immune:end -->` holding project-wide rulings. Text outside it is left alone, except adopted lines, which are replaced in place, and exact duplicates, which are removed. | Claude |
+| `.claude/rules/immune-*.md` | Folder-scoped rulings with `paths:` frontmatter. Created and deleted by Immune. Your own rules files are never deleted, only edited the same way as `CLAUDE.md`. | Claude |
+
+Whether to commit `.immune/` is your choice. The ledger and casebook are meant to be shared with the team. `sessions/` and `events.jsonl` hold scrubbed prompts and command output, so you may want them in `.gitignore`.
+
+## Commands
+
+```text
+immune add ...          keep a ruling (Claude calls this; you can too)
+immune list [--all]     active rulings, or every one with its status
+immune retire <id>      stop using a ruling
+immune status           counts by status, and where the ledger is
+immune dream            tidy now: expiry, staleness, overrules, duplicates, render
+```
+
+Claude's own `immune` Bash calls are allowed without a permission prompt, but only when the call runs `immune` alone, with no chaining, pipes or substitution.
+
+## Network and model calls
+
+None. Immune makes no network calls and no model calls of its own. The only outside program it runs is `git`, for read-only queries such as `git log`, `git rev-parse` and `git merge-base`. Recording relies on the session's own Claude, which is told what to file by the session-start instruction.
+
+## How it is built
+
+```text
+solution/
+  .claude-plugin/plugin.json
+  hooks/hooks.json          every hook event -> bin/immune hook <Event>
+  bin/immune                finds Python 3.9+, runs the package (also the CLI)
+  lib/immune/
+    hooks.py                one handler per event; the standing instruction
+    ledger.py               append-only ledger, session state, events, locking
+    sense.py                reading text and commands: decisions, anchors, choices, guards, failures
+    scope.py                which rulings matter right now
+    expiry.py               expiry conditions, stale anchors, renames
+    dream.py                tidy: expire, overrule, merge, render
+    adopt.py                adopt existing lines; replace them in place
+    render.py               CLAUDE.md block, rules files, casebook
+    guard.py                warn, then deny
+    scrub.py                the secret scrubber
+```
+
+| Hook | What Immune does |
+| --- | --- |
+| SessionStart | Adopts existing lines, tidies, gives the standing instruction and any changes since last time. |
+| UserPromptSubmit | Keeps the user's words (scrubbed), flags a likely decision, injects task-scoped rulings. |
+| PreToolUse | Allows `immune` itself, checks guards, injects path- and tool-scoped rulings. |
+| PostToolUse | Reviews a fresh filing (who, scope), turns a failure and its fix into a lesson, tidies after git commands. |
+| PostToolUseFailure | Records the failure. |
+| Stop | Asks once to file a decision that was missed, then tidies. |
+
+## Tests
+
+```bash
+tests/run                                          # unit tests: the six jobs through recorded hook inputs, no Claude usage
+python3 -B tests/live/run_live.py --root /tmp/x    # live: real `claude -p` sessions per job, costs Claude usage
+```
+
+The live test starts each session the way `./try-plugin` does, then checks what is on disk, which tools were called and what Claude answered. It needs a folder outside this repo.
+
+## Limits
+
+- Guards are narrow on purpose. A file guard covers Claude's edit tools, not `sed -i` or `echo >` in Bash. A command guard matches the command where it stands as a command, not every mention of it.
+- Recording depends on Claude following the standing instruction. The Stop-hook safety net catches a missed decision only when the user's words read like one.
+- A folder that is split across several places by a move is not followed. The rule keeps its old scope until someone replaces it.

@@ -150,8 +150,12 @@ def review(project, sid, state, output):
                 notes.append(f"Immune: {r['id']} is kept as your own finding ({fixed['who']}), not as the user's "
                              f"decision: their words never mention {named}. If they did decide it, file it again "
                              f"with their exact words in --quote and --overrules {r['id']}.")
+            carried = {p for i in r.get("overrules") or [] if i in rulings
+                       and str(rulings[i].get("proof") or "").startswith("missing:")  # it went stale
+                       for p in rulings[i]["scope"]["paths"]}
             dropped = [] if (r.get("guard") or {}).get("paths") else \
-                sense.unnamed_paths(r["text"], r["source"]["quote"], r["scope"]["paths"])
+                [p for p in sense.unnamed_paths(r["text"], r["source"]["quote"], r["scope"]["paths"])
+                 if p not in carried]  # a scope carried over from the ruling it replaces was not Claude's guess
             if dropped:
                 fixed["scope"] = dict(r["scope"], paths=[p for p in r["scope"]["paths"] if p not in dropped])
                 proof.append(f"scope {', '.join(dropped)} dropped, the rule speaks of everything and neither it nor "

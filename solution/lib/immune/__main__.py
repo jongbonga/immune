@@ -4,6 +4,7 @@
   immune add --text ... --why ... [--who ...] [--paths a,b] [--tasks ...] [--tools ...]
         [--expires branch-merged:<b>|date-passed:<d>|tag-exists:<t>|file-deleted:<p>]
         [--overrules <id or words>] [--topic key] [--guard <regex>] [--alternative <cmd>]
+        Replacing a stale ruling keeps its scope and expiry unless new ones are given (--paths '' for none).
   immune list [--all]      rulings (active, or every one)
   immune retire <id>       stop using a ruling
   immune status            counts by status, and where files are
@@ -73,10 +74,10 @@ def main(argv):
     a.add_argument("--session", default=os.environ.get("CLAUDE_SESSION_ID", "unknown"))
     a.add_argument("--kind", default="rule", choices=ledger.KINDS)
     a.add_argument("--topic", default="")
-    a.add_argument("--paths", default="")
-    a.add_argument("--tasks", default="")
-    a.add_argument("--tools", default="")
-    a.add_argument("--expires", default="")
+    a.add_argument("--paths")
+    a.add_argument("--tasks")
+    a.add_argument("--tools")
+    a.add_argument("--expires")
     a.add_argument("--overrules", action="append", default=[])
     a.add_argument("--guard", help="regex on Bash commands to block (narrow!)")
     a.add_argument("--alternative", help="what to do instead, shown when the guard blocks")
@@ -91,14 +92,31 @@ def main(argv):
     project = ledger.find_project()
     if args.cmd == "add":
         scope = {"paths": csv(args.paths), "tasks": csv(args.tasks), "tools": csv(args.tools)}
+        carried = []
         try:
+            replaced = resolve(project, [o for v in args.overrules for o in csv(v) or [v]])
+            expires = expiry.parse(args.expires)
+            # A stale ruling is replaced because the thing it names moved, not because the rule changed: where
+            # and until when it applies still hold. Only what the filing leaves unsaid is carried over, and
+            # only from a stale ruling: overruling a live one with no scope is how a rule is widened.
+            stale = [o for o in (ledger.load(project)[i] for i in replaced) if o["status"] == "stale"]
+            if stale and args.paths is None and args.tasks is None and args.tools is None:
+                for o in stale:
+                    for k in ledger.SCOPE_KEYS:
+                        scope[k] += [v for v in o["scope"][k] if v not in scope[k]]
+                if any(scope.values()):
+                    carried.append("scope")
+            timed = [o["expires"] for o in stale if (o.get("expires") or {}).get("type", "never") != "never"]
+            if timed and args.expires is None:
+                expires = dict(timed[0])
+                carried.append("expiry")
             guard = {"tools": ["Bash"], "pattern": args.guard, "blocks": args.guard,
                      "alternative": args.alternative} if args.guard else sense.derive_guard(args.text, scope)
             pair = sense.choice(args.text)
             r = ledger.new(args.text, args.why, args.who, {"session": args.session, "quote": args.quote or args.text},
                            scope, kind=args.kind, topic=args.topic or (":".join(pair) if pair else ""),
-                           expires=expiry.parse(args.expires), anchors=expiry.live_anchors(project, args.text), guard=guard,
-                           overrules=resolve(project, [o for v in args.overrules for o in csv(v) or [v]]))
+                           expires=expires, anchors=expiry.live_anchors(project, args.text), guard=guard,
+                           overrules=replaced)
             r = ledger.append(project, r)
         except ValueError as e:
             print(f"immune: {e}", file=sys.stderr)
@@ -110,7 +128,9 @@ def main(argv):
         else:
             gone = [o["id"] for o in ledger.load(project).values() if o.get("overruled_by") == r["id"]
                     and o["status"] == "overruled"]
-            print(f"immune: kept {r['id']}: {render.line(r)[2:]}" + (f" (replaces {', '.join(gone)})" if gone else ""))
+            print(f"immune: kept {r['id']}: {render.line(r)[2:]}" + (f" (replaces {', '.join(gone)})" if gone else "") +
+                  (f" ({' and '.join(carried)} carried over from {', '.join(o['id'] for o in stale)}; give your own "
+                   f"to change that, --paths '' for the whole project)" if carried else ""))
     elif args.cmd == "list":
         for r in render.order(r for r in ledger.load(project).values() if args.all or r["status"] == "active"):
             print(render.line(r) + ("" if r["status"] == "active" else f" [{r['status']}]"))

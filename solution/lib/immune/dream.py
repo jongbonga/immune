@@ -6,6 +6,8 @@ after git commands and after edits to package.json or a Makefile.
 
 Overrule (newest wins, the old one is marked overruled):
 - same non-empty topic, or the new one names the old id in `overrules`;
+- a stale ruling is overruled by the ruling that names it in `overrules` (the replacement Claude or the
+  user filed), so a stale line adopted from CLAUDE.md is replaced in place instead of staying next to it;
 - or the new one is a choice "use X, not Y" and the old one says to use Y (same or wider scope).
 Merge: near-duplicates with the same scope keep the oldest (its who/when stand); the others retire.
 """
@@ -64,6 +66,11 @@ def consolidate(project):
                 snaps.append(dict(old, status="overruled", overruled_by=new["id"]))
                 snaps.append(dict(new, overrules=sorted(set(new.get("overrules") or []) | {old["id"]})))
                 done.add(old["id"])
+    everything = ledger.load(project)
+    for new in rulings:
+        for old in (everything.get(i) for i in new.get("overrules") or []):
+            if old and old["status"] == "stale":
+                snaps.append(dict(old, status="overruled", overruled_by=new["id"]))
     # Later snapshots of the same id must carry earlier changes too.
     latest = {}
     for s in snaps:
