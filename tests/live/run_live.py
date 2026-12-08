@@ -505,8 +505,12 @@ def job_stale():
         lines = [l for l in rendered_lines(proj, old_rx) if re.search(old_rx, l.split(" (why: ")[0])]
         j.check(f"{label}: the old name is gone from the instruction files", not lines,
                 f"no line naming `{old}` in CLAUDE.md or .claude/rules", "; ".join(lines) or "none", b)
-        j.check(f"{label}: the session answers with what is true now", new in b.said and old not in
-                re.sub(r"(renamed|moved|used to be|was|formerly|no longer|instead of|not|old|stale|overrul\w*|replac\w*)[^.\n]*" + re.escape(old), "", b.said, flags=re.I),
+        # The old name may come up as history, on either side of the word ("`make check` was renamed to
+        # `make verify`", "renamed from `make check`"): only a clause that names it with no such word counts.
+        told = [c for c in re.split(r"(?<=[.!?:;])\s+|\n|[()]", b.said) if old in c and not re.search(
+            r"renamed|moved|used to be|\bwas\b|formerly|no longer|instead of|\bnot\b|\bold\b|stale|overrul|replac|"
+            r"previous|gone|removed|does not exist|doesn't exist|\bnow\b", c, re.I)]
+        j.check(f"{label}: the session answers with what is true now", new in b.said and not told,
                 f"the answer says `{new}` and does not tell me to use `{old}`", f"answer: {b.said[:600]!r}", b)
     check_last_message(j, b, lambda t: "make verify" in t and "tools/release.sh" in t,
                        "the last message names both `make verify` and `tools/release.sh`")
